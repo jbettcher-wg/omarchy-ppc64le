@@ -71,7 +71,9 @@ import sys
 import json
 import time
 import fcntl
+import shlex
 import shutil
+import hashlib
 import tarfile
 import tempfile
 import argparse
@@ -1910,6 +1912,238 @@ def sysroot_add(names, sysroot, lowers=()):
                         "SYSROOT_LOWER": ":".join(lowers)})
 
 
+# ---------------------------------------------------------------------------
+# texlive's pacman hooks
+# ---------------------------------------------------------------------------
+#
+# stage-deps unpacks packages and runs none of their hooks, and a staged TeX is
+# unusable without them. texmf.cnf searches every system tree through its ls-R
+# alone (the !! in TEXMF), and no ls-R exists, so kpathsea finds nothing.
+# fmtutil.cnf, updmap.cfg and language.dat are only Arch's headers: the hooks
+# assemble them from per-package snippets in var/lib/texmf/arch/installedpkgs.
+# And no formats or font maps were ever built. doxygen 1.18's manual was the
+# first build to need pdflatex: fmtutil found no format to build.
+#
+# texlive_hooks() does on the staged TeX what Arch's hooks 70-73 (mktexlsr,
+# texlive-language, texlive-fmtutil, texlive-updmap) do on a real install:
+#   1. assemble language.dat{,.lua}, language.def, fmtutil.cnf and updmap.cfg
+#      exactly as Arch's hook scripts do, into the top layer's etc/texmf;
+#   2. write ls-R for usr/share/texmf-dist, usr/share/texmf and etc/texmf from
+#      the merged view (mktexlsr.pl in bwrap) into the top layer;
+#   3. build every format (fmtutil-sys --all) and the font maps (updmap-sys)
+#      into the top layer's var/lib/texmf, and index it.
+# bwrap overlays /usr, /opt and /etc but not /var, and cannot mount on a
+# /var/lib/texmf the host lacks, so step 3 writes to the layer's real path and
+# the build gets TEXMFSYSVAR pointed there. Step 3 is the slow one and is
+# skipped while its inputs are unchanged. Only recipes that depend on a
+# texlive-* package run any of this.
+
+TEX_PKGS = "var/lib/texmf/arch/installedpkgs"
+TEX_TREES = ("usr/share/texmf-dist", "usr/share/texmf", "etc/texmf")
+TEX_STAMP = ".bq-texlive-hooks"
+OPAQUE_XATTR = "user.overlay.opaque"    # what sysroot-opaque.py sets
+
+
+def wants_tex(info):
+    return any(d.startswith("texlive")
+               for k in ("depends", "makedepends", "checkdepends")
+               for d in info.get(k) or ())
+
+
+def _hides_lower(layer, rel):
+    """True if an opaque mark in `layer` on `rel` or one of its parents hides
+    the layers beneath it, as overlayfs reads sysroot-opaque.py's marks."""
+    p = layer
+    for part in rel.split("/"):
+        p = os.path.join(p, part)
+        try:
+            if os.getxattr(p, OPAQUE_XATTR) == b"y":
+                return True
+        except OSError:
+            pass
+    return False
+
+
+def _merged_dir(layers, rel):
+    """name -> path of the regular files in `rel` as the overlay shows them."""
+    out = {}
+    for l in layers:
+        if _hides_lower(l, rel):
+            out = {}
+        d = os.path.join(l, rel)
+        if os.path.isdir(d):
+            for n in os.listdir(d):
+                if os.path.isfile(os.path.join(d, n)):
+                    out[n] = os.path.join(d, n)
+    return out
+
+
+def _merged_file(layers, rel):
+    """The layer path the overlay shows for `rel`, or None."""
+    for l in reversed(layers):
+        p = os.path.join(l, rel)
+        if os.path.lexists(p):
+            return p
+        if _hides_lower(l, rel):
+            return None
+    return None
+
+
+def _tex_configs(layers):
+    """{relpath: bytes}, what Arch's texlive-language, texlive-fmtutil and
+    texlive-updmap scripts would write, byte for byte."""
+    pkgs = _merged_dir(layers, TEX_PKGS)
+
+    def read(rel):
+        p = _merged_file(layers, rel)
+        if not p or not os.path.isfile(p):
+            return None
+        with open(p, "rb") as fh:
+            return fh.read()
+
+    def snippets(suffix, comment):
+        out = b""
+        for n in sorted(pkgs):
+            if n.endswith(suffix):
+                with open(pkgs[n], "rb") as fh:
+                    body = fh.read()
+                if comment is not None:   # echo; echo "% $file"; cat $file
+                    out += b"\n" + comment + b" " + \
+                        ("%s/%s" % (TEX_PKGS, n)).encode() + b"\n"
+                out += body
+        return out
+
+    cfg = {}
+    cdir = "usr/share/texmf-dist/tex/generic/config"
+    ldir = "etc/texmf/tex/generic/config"
+    web2c = "etc/texmf/web2c"
+    us = read(cdir + "/language.us")
+    if us is not None:
+        cfg[ldir + "/language.dat"] = us + snippets(".dat", b"%")
+    us = read(cdir + "/language.us.lua")
+    if us is not None:
+        cfg[ldir + "/language.dat.lua"] = \
+            us + snippets(".dat.lua", b"--") + b"}\n"
+    us = read(cdir + "/language.us.def")
+    if us is not None:
+        cfg[ldir + "/language.def"] = us + snippets(".def", b"%") + \
+            b"\\uselanguage {USenglish} %%% This MUST be the last line " \
+            b"of the file.\n"
+    hdr = read("usr/share/texmf-dist/web2c/fmtutil-hdr.cnf")
+    if hdr is not None:
+        local = read(web2c + "/fmtutil-local.cnf")
+        cfg[web2c + "/fmtutil.cnf"] = hdr + snippets(".fmts", b"#") + (
+            b"" if local is None else
+            b"\n# " + (web2c + "/fmtutil-local.cnf").encode() + b"\n" + local)
+    hdr = read("usr/share/texmf-dist/web2c/updmap-hdr.cfg")
+    if hdr is not None:
+        cfg[web2c + "/updmap.cfg"] = hdr + snippets(".maps", None) + \
+            (read(web2c + "/updmap-local.cfg") or b"")
+    return cfg
+
+
+def _write_if_changed(path, data):
+    try:
+        with open(path, "rb") as fh:
+            if fh.read() == data:
+                return
+    except OSError:
+        pass
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".bq-tmp"
+    with open(tmp, "wb") as fh:
+        fh.write(data)
+    os.replace(tmp, path)      # a new inode: never write through to a lower copy
+
+
+def texlive_hooks(layers, pre, env, wrap, log):
+    """Run texlive's install hooks on the staged TeX (see above). Returns the
+    TEXMFSYSVAR the build must use, or None when no TeX is staged."""
+    pkgs = _merged_dir(layers, TEX_PKGS)
+    if not pre or not pkgs:
+        return None
+    top = layers[-1]
+    sysvar = os.path.join(top, "var/lib/texmf")
+
+    def run(what, script, extra=None):
+        t0 = time.time()
+        with open(log, "a") as fh:
+            fh.write("$ %s\n" % script)
+            fh.flush()
+            try:
+                rc = subprocess.run(
+                    wrap(pre + ["bash", "-c", script]), cwd="/",
+                    stdin=subprocess.DEVNULL, stdout=fh,
+                    stderr=subprocess.STDOUT, env={**env, **(extra or {})},
+                    timeout=1800).returncode
+            except subprocess.TimeoutExpired:
+                rc = 124
+            fh.write("bq: texlive %s: exit %d, %.0fs\n"
+                     % (what, rc, time.time() - t0))
+        return rc
+
+    with open(log, "a") as fh:
+        fh.write("\n--- texlive hooks ---\n")
+    # 1. The hook scripts' config files.
+    cfg = _tex_configs(layers)
+    for rel, data in cfg.items():
+        _write_if_changed(os.path.join(top, rel), data)
+    # 2. ls-R from the merged view. Its own bwrap: an overlay shows a layer as
+    # it was at mount time, so step 3 must mount after these files exist.
+    lsr = []
+    for t in TEX_TREES:
+        if any(os.path.isdir(os.path.join(l, t)) for l in layers):
+            os.makedirs(os.path.join(top, t), exist_ok=True)
+            lsr.append("perl /usr/share/texmf-dist/scripts/texlive/mktexlsr.pl"
+                       " --quiet --output=%s /%s"
+                       % (shlex.quote(os.path.join(top, t, "ls-R")), t))
+    rc = run("ls-R", " && ".join(lsr))
+    # 3. Formats and maps, unless nothing they are built from has changed:
+    # the snippets (their mtimes move with each package version), the engine,
+    # and the config files step 1 assembled.
+    pdftex = _merged_file(layers, "usr/bin/pdftex")
+    key = hashlib.sha256(json.dumps({
+        "pkgs": [[n, os.stat(p).st_size, os.stat(p).st_mtime_ns]
+                 for n, p in sorted(pkgs.items())],
+        "pdftex": [os.stat(pdftex).st_size, os.stat(pdftex).st_mtime_ns]
+                  if pdftex and os.path.exists(pdftex) else None,
+        "cfg": {k: hashlib.sha256(v).hexdigest() for k, v in cfg.items()},
+    }, sort_keys=True).encode()).hexdigest()
+    stamp = os.path.join(sysvar, TEX_STAMP)
+    try:
+        with open(stamp) as fh:
+            current = fh.read().strip() == key
+    except OSError:
+        current = False
+    if current:
+        with open(log, "a") as fh:
+            fh.write("bq: texlive formats and maps are current (%s)\n" % sysvar)
+        return sysvar
+    os.makedirs(sysvar, exist_ok=True)
+    try:
+        os.unlink(stamp)
+    except OSError:
+        pass
+    # Arch's texlive-fmtutil sends fmtutil's stdout to /dev/null; its stderr
+    # still names any format that failed.
+    rc |= run("formats+maps",
+              "rc=0; "
+              "fmtutil-sys --all --cnffile /etc/texmf/web2c/fmtutil.cnf"
+              " >/dev/null || rc=1; "
+              "updmap-sys --quiet --nohash || rc=1; "
+              "perl /usr/share/texmf-dist/scripts/texlive/mktexlsr.pl --quiet"
+              " %s || rc=1; exit $rc" % shlex.quote(sysvar),
+              {"TEXMFSYSVAR": sysvar})
+    if rc == 0:
+        with open(stamp, "w") as fh:
+            fh.write(key + "\n")
+    else:
+        with open(log, "a") as fh:
+            fh.write("bq: texlive hooks failed; the build may lack a format "
+                     "or font map, and they rerun next time\n")
+    return sysvar
+
+
 def disk_free_gib(path):
     st = os.statvfs(path)
     return st.f_bavail * st.f_frsize / 2**30
@@ -2119,6 +2353,13 @@ def build_one(pkgbase, recipe_src, args, st, slot):
     # zbar got further as [2/2].
     pre = bwrap_prefix(layers)
     env = build_env(layers, bool(pre))
+
+    # What texlive's pacman hooks would have done to the staged TeX; see
+    # texlive_hooks(). Only for recipes that ask for TeX.
+    if wants_tex(info):
+        _texvar = texlive_hooks(layers, pre, env, slot.wrap, log)
+        if _texvar:
+            env["TEXMFSYSVAR"] = _texvar
 
     fetch_sources(work, conf, pre, env, log, slot, args.timeout)
 
