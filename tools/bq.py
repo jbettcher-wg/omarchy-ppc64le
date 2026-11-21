@@ -569,8 +569,16 @@ def pkgbase_of(name):
     difference is invisible until a fetch 404s -- `adwaita-cursors` is built by
     `adwaita-icon-theme`, and there is no adwaita-cursors.git to clone.  The
     sync DB records the mapping in %BASE%, so use it.
+
+    A pkgbase our packaging tree has a recipe for wins over the sync DB: the
+    host's DB is Arch POWER's, and its names can belong to a different package
+    there. `ruby-debug` is ruby's detached-symbols split in Arch POWER but the
+    debug gem's own pkgbase in Arch, and Arch POWER records libsigc++'s base
+    under its GitLab name, libsigcplusplus.
     """
     global _PKGBASE
+    if SOURCES["packaging"].available(name):
+        return name
     if _PKGBASE is None:
         _PKGBASE = {}
         try:
