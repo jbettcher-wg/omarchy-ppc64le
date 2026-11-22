@@ -16,8 +16,42 @@ staged=()
 for name in "$@"; do
   f=$(ls -t "$REPO"/${name}-[0-9]*.pkg.tar.zst 2>/dev/null | grep -v -- '-debug-' | head -1)
   if [ -z "$f" ]; then echo "sysroot-add: no built package for $name"; rc=1; continue; fi
+  # Staging a newer version over an older one must drop what the older one
+  # installed, as pacman would: extracting over it left both behind, so
+  # flit_core-3.12.0.dist-info sat beside 4.2.0 and every build asking for
+  # flit_core>=4 failed. Each staged package's file list is kept in
+  # .bq-staged/<pkgname>.files for the next time it is staged.
+  pn=$(bsdtar -xOqf "$f" .PKGINFO 2>/dev/null | sed -n 's/^pkgname = //p')
+  list=$(bsdtar -tf "$f" 2>/dev/null | grep -vE '^\.(PKGINFO|BUILDINFO|MTREE|INSTALL)$')
+  rec="$SYSROOT/.bq-staged/$pn.files"
+  if [ -n "$pn" ] && [ -f "$rec" ]; then
+    while IFS= read -r p; do
+      case $p in */|'') ;; *) rm -f -- "$SYSROOT/$p" ;; esac
+    done < "$rec"
+  fi
+  # Staged before these records existed: remove other versions' Python
+  # metadata and the files their RECORD lists. Anything shared with the new
+  # version comes straight back with the extraction below.
+  while IFS= read -r di; do
+    [ -n "$di" ] || continue
+    d=${di%/}; dname=${d##*/}; nv=${dname%.dist-info}; proj=${nv%-*}; sp=${d%/*}
+    for old in "$SYSROOT/$sp/$proj"-*.dist-info; do
+      [ -d "$old" ] && [ "${old##*/}" != "$dname" ] || continue
+      if [ -f "$old/RECORD" ]; then
+        while IFS=, read -r rp _; do
+          case $rp in ''|/*|*..*) ;; *) rm -f -- "$SYSROOT/$sp/$rp" ;; esac
+        done < "$old/RECORD"
+      fi
+      rm -rf -- "$old"
+      echo "sysroot -= ${old##*/} (superseded by $dname)"
+    done
+  done < <(printf '%s\n' "$list" | grep -oE '^usr/lib/python3[^/]*/site-packages/[^/]+\.dist-info/' | sort -u)
   tar -I zstd -xf "$f" -C "$SYSROOT" \
     --exclude=.PKGINFO --exclude=.BUILDINFO --exclude=.MTREE --exclude=.INSTALL 2>/dev/null
+  if [ -n "$pn" ]; then
+    mkdir -p "$SYSROOT/.bq-staged"
+    printf '%s\n' "$list" > "$rec"
+  fi
   echo "sysroot += $(basename "$f")"
   staged+=("$f")
 done

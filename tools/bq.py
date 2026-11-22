@@ -1557,6 +1557,14 @@ class Slot:
         self.staged = set()                   # for preflight_deps, per layer
         if args.jobs > 1:
             self.layer = "%s.slot%d" % (base, idx)
+            # Start every run with an empty private layer. The base was
+            # just rehydrated from repo/, so it already holds all a slot
+            # ever staged; a layer kept from an earlier run instead sits
+            # ON TOP of the base with older versions: slot2 still had
+            # flit_core 3.12 over the base's 4.2.0, and builds there saw
+            # both (its stale headers and libraries would shadow the new
+            # ones the same way). Slots are made before any job starts.
+            shutil.rmtree(self.layer, ignore_errors=True)
             os.makedirs(self.layer, exist_ok=True)
             self.layers = [base, self.layer]
         else:
