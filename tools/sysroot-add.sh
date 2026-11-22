@@ -19,38 +19,44 @@ for name in "$@"; do
   # Staging a newer version over an older one must drop what the older one
   # installed, as pacman would: extracting over it left both behind, so
   # flit_core-3.12.0.dist-info sat beside 4.2.0 and every build asking for
-  # flit_core>=4 failed. Each staged package's file list is kept in
-  # .bq-staged/<pkgname>.files for the next time it is staged.
+  # flit_core>=4 failed. .bq-staged/<pkgname>.{pkg,files} record what was
+  # staged. The identical package file already staged is skipped outright:
+  # bq rehydrates the whole pool (~1800 packages) at the start of every run,
+  # and listing plus re-extracting all of them overran its 900 s timeout.
   pn=$(bsdtar -xOqf "$f" .PKGINFO 2>/dev/null | sed -n 's/^pkgname = //p')
-  list=$(bsdtar -tf "$f" 2>/dev/null | grep -vE '^\.(PKGINFO|BUILDINFO|MTREE|INSTALL)$')
-  rec="$SYSROOT/.bq-staged/$pn.files"
-  if [ -n "$pn" ] && [ -f "$rec" ]; then
-    while IFS= read -r p; do
-      case $p in */|'') ;; *) rm -f -- "$SYSROOT/$p" ;; esac
-    done < "$rec"
+  st="$SYSROOT/.bq-staged"
+  if [ -n "$pn" ] && [ -f "$st/$pn.files" ] && [ "$(cat "$st/$pn.pkg" 2>/dev/null)" = "${f##*/}" ]; then
+    staged+=("$f")
+    continue
   fi
-  # Staged before these records existed: remove other versions' Python
-  # metadata and the files their RECORD lists. Anything shared with the new
-  # version comes straight back with the extraction below.
-  while IFS= read -r di; do
-    [ -n "$di" ] || continue
-    d=${di%/}; dname=${d##*/}; nv=${dname%.dist-info}; proj=${nv%-*}; sp=${d%/*}
-    for old in "$SYSROOT/$sp/$proj"-*.dist-info; do
-      [ -d "$old" ] && [ "${old##*/}" != "$dname" ] || continue
-      if [ -f "$old/RECORD" ]; then
-        while IFS=, read -r rp _; do
-          case $rp in ''|/*|*..*) ;; *) rm -f -- "$SYSROOT/$sp/$rp" ;; esac
-        done < "$old/RECORD"
-      fi
-      rm -rf -- "$old"
-      echo "sysroot -= ${old##*/} (superseded by $dname)"
-    done
-  done < <(printf '%s\n' "$list" | grep -oE '^usr/lib/python3[^/]*/site-packages/[^/]+\.dist-info/' | sort -u)
+  list=$(bsdtar -tf "$f" 2>/dev/null | grep -vE '^\.(PKGINFO|BUILDINFO|MTREE|INSTALL)$')
+  if [ -n "$pn" ] && [ -f "$st/$pn.files" ]; then
+    # files the previous version had and this one does not
+    comm -23 <(grep -v '/$' "$st/$pn.files" | sort -u) <(printf '%s\n' "$list" | grep -v '/$' | sort -u) \
+      | sed "s|^|$SYSROOT/|" | xargs -r -d '\n' rm -f --
+  else
+    # Staged before these records existed: remove other versions' Python
+    # metadata and the files their RECORD lists. Anything shared with the new
+    # version comes straight back with the extraction below.
+    while IFS= read -r di; do
+      [ -n "$di" ] || continue
+      d=${di%/}; dname=${d##*/}; nv=${dname%.dist-info}; proj=${nv%-*}; sp=${d%/*}
+      for old in "$SYSROOT/$sp/$proj"-*.dist-info; do
+        [ -d "$old" ] && [ "${old##*/}" != "$dname" ] || continue
+        if [ -f "$old/RECORD" ]; then
+          cut -d, -f1 "$old/RECORD" | grep -vE '^$|^/|\.\.' | sed "s|^|$SYSROOT/$sp/|" | xargs -r -d '\n' rm -f --
+        fi
+        rm -rf -- "$old"
+        echo "sysroot -= ${old##*/} (superseded by $dname)"
+      done
+    done < <(printf '%s\n' "$list" | grep -oE '^usr/lib/python3[^/]*/site-packages/[^/]+\.dist-info/' | sort -u)
+  fi
   tar -I zstd -xf "$f" -C "$SYSROOT" \
     --exclude=.PKGINFO --exclude=.BUILDINFO --exclude=.MTREE --exclude=.INSTALL 2>/dev/null
   if [ -n "$pn" ]; then
-    mkdir -p "$SYSROOT/.bq-staged"
-    printf '%s\n' "$list" > "$rec"
+    mkdir -p "$st"
+    printf '%s\n' "$list" > "$st/$pn.files"
+    printf '%s\n' "${f##*/}" > "$st/$pn.pkg"
   fi
   echo "sysroot += $(basename "$f")"
   staged+=("$f")
