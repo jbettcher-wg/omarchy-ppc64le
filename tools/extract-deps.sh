@@ -10,7 +10,11 @@ f="$1"
   printf "PKGNAMES\t%s\n" "${pkgname[*]}"
   printf "PKGVER\t%s\n" "$pkgver"
   printf "ARCH\t%s\n" "${arch[*]}"
-  for d in "${depends[@]}"; do printf "DEP\t%s\n" "$d"; done
-  for d in "${makedepends[@]}"; do printf "MAKEDEP\t%s\n" "$d"; done
-  for d in "${checkdepends[@]}"; do printf "CHECKDEP\t%s\n" "$d"; done
+  # The _powerpc64le arrays too: makepkg adds them for this CARCH, and
+  # without them no recipe's arch-specific deps were ever staged. Those
+  # builds only worked when the base sysroot or the host happened to have
+  # the package (openucx: patchelf, which neither had).
+  for d in "${depends[@]}" "${depends_powerpc64le[@]}"; do printf "DEP\t%s\n" "$d"; done
+  for d in "${makedepends[@]}" "${makedepends_powerpc64le[@]}"; do printf "MAKEDEP\t%s\n" "$d"; done
+  for d in "${checkdepends[@]}" "${checkdepends_powerpc64le[@]}"; do printf "CHECKDEP\t%s\n" "$d"; done
 ) 2>/dev/null
