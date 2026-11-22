@@ -23,6 +23,8 @@ openssl	power8	1850	1663 measured. OPENSSL_ppccap selects the POWER9/POWER10 asm
 openssl	power9	260	229 measured. OPENSSL_ppccap's POWER10 paths (PPC_BRD31).
 openssl-1.1	power8	1300	1144 measured. As openssl.
 openssl-1.1	power9	260	227 measured. As openssl.
+openssl-3	power8	1850	1663 measured (libcrypto 1660 + legacy.so 3): the identical 107-mnemonic histogram as openssl 3.6.3's libcrypto, i.e. OPENSSL_ppccap's POWER9/POWER10 asm. KAT (sha2/sha3, aes-256-gcm, chacha20-poly1305, p256/p384/p521 mul, x25519, modexp2048) under qemu-ppc64le -cpu power8 -L <baseline sysroot> matches native; power9/power10 runs match too. Controls fire: maddld SIGILL on power8, brd SIGILL on power9 (2026-11-22, /var/tmp/sweep/osslproof).
+openssl-3	power9	260	As openssl power9 (OPENSSL_ppccap's POWER10 paths, PPC_BRD31). KAT under qemu -cpu power9 matches native; brd control SIGILLs on power9.
 nettle	power8	110	99 measured. Nettle's fat build selects POWER9 code by HWCAP2. Documented runtime-dispatch class.
 zlib-ng-compat	power8	30	26 measured. zlib-ng's runtime CPU detection selects its POWER9 functions. Documented runtime-dispatch class.
 docker	power8	290	256 measured. docker-init is a static binary carrying static glibc's IFUNC variants and libgcc's float128 objects. The Go binaries are covered by the Go rule.
