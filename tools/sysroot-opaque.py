@@ -23,9 +23,18 @@ of its contents belong to the package being replaced:
   trigger    The staged package P replaces a host-installed package: same
              pkgname, or named in P's `replaces` / `conflicts`.  Call those O.
   host       No installed package outside O owns any path at or under the
-             directory (pacman's local db, read-only).  That is what keeps
-             /usr, /usr/lib, /usr/include and every other shared directory
-             merged: some other package always owns something there.
+             directory (pacman's local db, read-only), where O is widened to
+             every host package that SOME package in the same staging batch
+             replaces.  That is what keeps /usr, /usr/lib, /usr/include and
+             every other shared directory merged: some other package always
+             owns something there.  The widening matters where two replaced
+             packages share a directory: host ocaml 4.14 and ocaml-findlib
+             both own /usr/lib/ocaml/threads (findlib's META), so neither
+             one alone could mark it, and 4.14's threads/mutex.cmi showed
+             through the pool's ocaml 5.5 (dune's bootstrap: "not a compiled
+             interface for this version of OCaml").  The sysroot rule below
+             still refuses any mark that would hide a staged package's files
+             in a lower layer.
   sysroot    No lower sysroot layer (with -j, the shared base under a slot)
              has anything under the directory that P itself does not ship,
              because opaque would hide those too.
@@ -161,12 +170,22 @@ def lower_extras(d, lowers, pfiles):
     return None
 
 
-def plan(pkgfile, host, lowers=()):
-    """Directories to mark opaque for one staged package, with the reason."""
-    name, claims, dirs, files = pkg_meta(pkgfile)
-    replaced = {n for n in ({name} | claims) if n in host.owned}
+def replaced_by(meta, host):
+    """Host-installed packages one staged package replaces."""
+    name, claims, _, _ = meta
+    return {n for n in ({name} | claims) if n in host.owned}
+
+
+def plan(pkgfile, host, lowers=(), co_replaced=frozenset(), meta=None):
+    """Directories to mark opaque for one staged package, with the reason.
+
+    co_replaced: host packages that other packages in the same staging batch
+    replace; a directory they co-own on the host may be marked too."""
+    name, claims, dirs, files = meta or pkg_meta(pkgfile)
+    replaced = replaced_by((name, claims, dirs, files), host)
     if not replaced:
         return name, replaced, [], "no host-installed package it replaces"
+    allowed = replaced | set(co_replaced)
     marks = []
     for d in sorted(dirs, key=lambda x: (x.count("/"), x)):
         if not d.startswith(OVERLAID):
@@ -176,7 +195,7 @@ def plan(pkgfile, host, lowers=()):
         if NEVER.match(d):
             continue
         owners = host.owners(d)
-        if not owners or owners - replaced:
+        if not owners or owners - allowed:
             continue                         # new dir, or shared on the host
         if lower_extras(d, lowers, files):
             continue                         # would hide another staged package
@@ -214,6 +233,8 @@ def main():
     ap.add_argument("--lower", action="append", default=[])
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--all", action="store_true")
+    ap.add_argument("--single", action="store_true",
+                    help="per-package rule only (no batch widening); for comparison")
     ap.add_argument("--dbpath", default="/var/lib/pacman/local",
                     help="pacman local db describing the lower /usr (tests "
                          "point this at a synthetic db)")
@@ -223,7 +244,12 @@ def main():
     host = HostIndex(load_host(a.dbpath))
     files = list(newest_repo_files().values()) if a.all else a.pkgfiles
     with ThreadPoolExecutor(32) as ex:
-        plans = list(ex.map(lambda f: plan(f, host, a.lower), files))
+        metas = list(ex.map(pkg_meta, files))
+        co = set().union(*(replaced_by(m, host) for m in metas)) if metas else set()
+        if a.single:                         # the old per-package rule, for comparison
+            co = set()
+        plans = list(ex.map(lambda fm: plan(fm[0], host, a.lower, co, fm[1]),
+                            zip(files, metas)))
 
     total = 0
     for name, replaced, marks, why in sorted(plans):
