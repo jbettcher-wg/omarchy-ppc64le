@@ -73,6 +73,7 @@ import time
 import fcntl
 import shlex
 import shutil
+import filecmp
 import hashlib
 import tarfile
 import tempfile
@@ -945,7 +946,18 @@ def resolve_order(targets, source_order, assume_installed=True,
         if src is None:
             continue
         d = os.path.join(stage, base)
-        if not os.path.isdir(d) or not os.path.isfile(os.path.join(d, "PKGBUILD")):
+        # Refresh the cached copy when the recipe has changed since. It was
+        # re-copied only when missing, and the plan -- the deps it stages --
+        # reads this copy while the build copies the recipe fresh. So a
+        # makedepends added after a buildroot's first plan was never staged:
+        # openucx's package() then ran patchelf and got "command not found"
+        # (2026-11-21).
+        cached = os.path.join(d, "PKGBUILD")
+        fresh = rpath and os.path.join(rpath, "PKGBUILD")
+        if (os.path.isfile(cached) and fresh and os.path.isfile(fresh)
+                and not filecmp.cmp(fresh, cached, shallow=False)):
+            shutil.rmtree(d, ignore_errors=True)
+        if not os.path.isdir(d) or not os.path.isfile(cached):
             shutil.rmtree(d, ignore_errors=True)
             if not src.materialise(base, d):
                 continue
