@@ -23,16 +23,28 @@ for name in "$@"; do
   # staged. The identical package file already staged is skipped outright:
   # bq rehydrates the whole pool (~1800 packages) at the start of every run,
   # and listing plus re-extracting all of them overran its 900 s timeout.
+  # "Identical" also means not rewritten since it was staged: a same-version
+  # rebuild (--force) keeps the file name, so ocaml-findlib 1.9.8-7 rebuilt
+  # against OCaml 5.5 would never have replaced the copy built against 4.14.
   pn=$(bsdtar -xOqf "$f" .PKGINFO 2>/dev/null | sed -n 's/^pkgname = //p')
   st="$SYSROOT/.bq-staged"
-  if [ -n "$pn" ] && [ -f "$st/$pn.files" ] && [ "$(cat "$st/$pn.pkg" 2>/dev/null)" = "${f##*/}" ]; then
+  if [ -n "$pn" ] && [ -f "$st/$pn.files" ] && [ "$(cat "$st/$pn.pkg" 2>/dev/null)" = "${f##*/}" ] \
+     && ! [ "$f" -nt "$st/$pn.pkg" ]; then
     staged+=("$f")
     continue
   fi
   list=$(bsdtar -tf "$f" 2>/dev/null | grep -vE '^\.(PKGINFO|BUILDINFO|MTREE|INSTALL)$')
   if [ -n "$pn" ] && [ -f "$st/$pn.files" ]; then
-    # files the previous version had and this one does not
-    comm -23 <(grep -v '/$' "$st/$pn.files" | sort -u) <(printf '%s\n' "$list" | grep -v '/$' | sort -u) \
+    # files the previous version had and this one does not -- except paths
+    # another staged package also ships. The sysroot holds one copy of a path
+    # (pacman would have refused the overlap), so deleting it took the other
+    # package's file too: ocaml 5.5 and the 4.14-built ocaml-findlib both
+    # shipped usr/lib/ocaml/threads/META.
+    gone=$(comm -23 <(grep -v '/$' "$st/$pn.files" | sort -u) <(printf '%s\n' "$list" | grep -v '/$' | sort -u))
+    shared=""
+    [ -n "$gone" ] && shared=$(grep -rFxh --include='*.files' --exclude="$pn.files" \
+                                 -f <(printf '%s\n' "$gone") "$st" 2>/dev/null | sort -u)
+    comm -23 <(printf '%s\n' "$gone" | sed '/^$/d') <(printf '%s\n' "$shared" | sed '/^$/d') \
       | sed "s|^|$SYSROOT/|" | xargs -r -d '\n' rm -f --
   else
     # Staged before these records existed: remove other versions' Python
