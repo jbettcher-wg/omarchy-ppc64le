@@ -2369,6 +2369,14 @@ def build_one(pkgbase, recipe_src, args, st, slot):
     # zbar got further as [2/2].
     pre = bwrap_prefix(layers)
     env = build_env(layers, bool(pre))
+    # TeX's per-user trees, private to this build. Unset, they default to
+    # ~/.texlive, and a build that finds pdflatex -- the host's TeX shows
+    # through the /usr overlay even for recipes that never ask for TeX, so
+    # wants_tex() is no guard -- runs fmtutil-user and leaves formats in the
+    # user's real home. They then shadow the system formats there. groff,
+    # qpdf, openvdb and libcaca builds had all done this since 2026-10-31.
+    env["TEXMFVAR"] = os.path.join(work, ".texmf-var")
+    env["TEXMFCONFIG"] = os.path.join(work, ".texmf-config")
 
     # What texlive's pacman hooks would have done to the staged TeX; see
     # texlive_hooks(). Only for recipes that ask for TeX.
