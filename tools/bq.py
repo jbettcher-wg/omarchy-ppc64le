@@ -1385,6 +1385,13 @@ def bwrap_prefix(sysroot):
 def build_env(sysroot, bwrapped):
     e = dict(os.environ)
     e["LANG"] = e["LC_ALL"] = "C.UTF-8"
+    # Build in UTC, as Arch's clean chroot does. Builds inherited the host's
+    # zone, America/Edmonton, which tzdata 2026c moves to permanent UTC-6 on
+    # 2026-11-01. A mid-year rule change makes CPython's time constants
+    # disagree with localtime() (CPython gh-161194), so python 3.14.10's PGO
+    # profile run failed test_time. Any build-time test that is time-zone or
+    # DST sensitive would otherwise behave differently here than on Arch.
+    e["TZ"] = "UTC"
     # perl's scripts (pod2man, pod2text, ...) live in /usr/bin/{site,vendor,
     # core}_perl, which only /etc/profile.d/perlbin.sh adds to PATH. A queue
     # started from a non-login shell (ssh host 'cmd', setsid, systemd) never
