@@ -28,7 +28,10 @@
 #   * scv: glibc's system-call path, taken only when the kernel advertises it.
 #   * darn, up to 4 per file: libstdc++'s random_device, reached only after
 #     __builtin_cpu_supports("darn").
-#   * Go binaries, up to 22 per file: the runtime-checked bytealg.Index block.
+#   * Go binaries: internal/bytealg indexbodyp9 (index_ppc64x.s), entered only
+#     after Index/IndexString test internal/cpu.PPC64.HasPOWER9. Only its
+#     mnemonics are excused -- lxvb16x, mfvsrld and, since Go 1.27, two mtvsrws
+#     in the 4-byte-needle path -- up to the block's 24 per file.
 #
 # Floor: ISA_GUARD_FLOOR=power8|power9 overrides; otherwise it comes from the
 # lane's CFLAGS (-mcpu=power8|power9), read from $BUILDROOT/makepkg.conf.
@@ -85,7 +88,8 @@ scan_elf() {
   [ "$darn" -gt 4 ] && darn=4
   total=$((total - darn))
   if "$OBJDUMP" -h "$f" 2>/dev/null | grep -q '\.go\.buildinfo'; then
-    go=$total; [ "$go" -gt 22 ] && go=22
+    go=$(printf '%s\n' "$ins" | grep -vE "$benign_re" | grep -cE '^(lxvb16x|mfvsrld|mtvsrws)( |$)')
+    [ "$go" -gt 24 ] && go=24
     total=$((total - go))
   fi
   printf '%s\n' "$ins" | grep -vE "$benign_re" | grep -vE '^darn( |$)' >> "$work/bad"
