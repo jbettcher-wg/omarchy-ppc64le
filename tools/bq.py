@@ -1962,6 +1962,47 @@ def stage_deps(pkgbase, recipedir, sysroot, log, lowers=()):
     return absent
 
 
+ABSENT_OK = os.path.join(TOOLS, "absent-ok.tsv")
+
+
+def blocking_absent(recipedir, unstaged):
+    """The names in `unstaged` this build must not go ahead without.
+
+    stage-deps reports what it could not supply, and bq used to build anyway:
+    configure then quietly turned the feature off and the result was marked ok.
+    imagemagick 7.1.2.36-2 shipped without UHDR that way (libultrahdr had failed
+    to build), and adios2 shipped with a depends on conduit-llnl that nothing
+    provided. A package missing a depends or makedepends is not Arch's package.
+
+    Exempt: checkdepends only (bq runs makepkg --nocheck), and names in
+    tools/absent-ok.tsv, each with the reason going without is deliberate. A
+    name this cannot place (a substituted provider, say) counts as blocking.
+    """
+    if not unstaged:
+        return []
+    kinds = {}
+    try:
+        out = subprocess.run([os.path.join(TOOLS, "extract-deps.sh"),
+                              os.path.join(recipedir, "PKGBUILD")],
+                             capture_output=True, text=True, timeout=120).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        out = ""
+    for line in out.splitlines():
+        kind, _, dep = line.partition("\t")
+        if kind in ("DEP", "MAKEDEP", "CHECKDEP"):
+            kinds.setdefault(re.split(r"[<>=]", dep, 1)[0], set()).add(kind)
+    ok = set()
+    try:
+        with open(ABSENT_OK) as fh:
+            for line in fh:
+                if line.strip() and not line.startswith("#"):
+                    ok.add(line.split("\t", 1)[0].strip())
+    except OSError:
+        pass
+    return [d for d in unstaged
+            if d not in ok and kinds.get(d, {"?"}) != {"CHECKDEP"}]
+
+
 def superseded_siblings(names):
     """{JRE: JDK} for OpenJDK runtimes in `names` whose JDK is there too.
 
@@ -2520,6 +2561,20 @@ def build_one(pkgbase, recipe_src, args, st, slot):
     # so bluez went in without `ell libical` and bolt without `asciidoc` even
     # though all three are packaged in Arch POWER.
     unstaged = stage_deps(pkgbase, work, sysroot, log, layers[:-1])
+    blocking = blocking_absent(work, unstaged)
+    if blocking:
+        with open(log, "a") as fh:
+            fh.write("\nbq: refused before building: cannot supply %s. Build "
+                     "it first, or list it in tools/absent-ok.tsv with the "
+                     "reason going without is right.\n" % " ".join(blocking))
+        make_traversable(work)
+        shutil.rmtree(work, ignore_errors=True)
+        return {"status": "failed", "class": "missing-dep",
+                "detail": "cannot supply: " + " ".join(blocking),
+                "fix": "Build the missing package first (or record a "
+                       "deliberate gap in tools/absent-ok.tsv), then "
+                       "--retry-failed.",
+                "unstaged_deps": unstaged}
 
     # Recompute AFTER staging. bwrap_prefix() returns [] when <sysroot>/usr does
     # not exist, and on a fresh buildroot stage_deps() is what creates it -- so

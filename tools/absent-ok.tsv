@@ -1,0 +1,7 @@
+# name<TAB>reason
+# Dependencies a build may go without. bq refuses any other depends or
+# makedepends that stage-deps cannot supply (blocking_absent in tools/bq.py);
+# checkdepends never block, since bq builds --nocheck. Every line says why
+# going without is the right package for us, not just the convenient one.
+cuda	No CUDA toolkit in either pool. Arch's is x86_64-only and CUDA 13 dropped Volta; the V100 stack (driver 535, CUDA 12.x) is opt-in and outside the pools (Jordan 2026-11-23). openmpi and opensubdiv build without it.
+nvidia-utils	As cuda: openmpi wants it only for libcuda.so at build time. The 535 branch for the V100s stays opt-in (Jordan 2026-11-23).
