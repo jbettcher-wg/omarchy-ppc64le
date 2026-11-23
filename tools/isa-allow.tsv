@@ -51,3 +51,4 @@ mariadb	power9	60	As power8: the same ISA 3.1 pmem flush, above both floors.
 mariadb-libs	power8	10	9 measured (libmariadbd): 8 dcbstps + 1 phwsync. As mariadb.
 mariadb-libs	power9	10	As power8.
 hyprgraphics	power8	280	254 measured, all in usr/lib/libhyprgraphics.so.0.5.1: libgcc float128 IFUNC objects (39 xscmpuqp, 37 xsmulqp, 33 lxv, ... as hyprland), 11 IRELATIVE relocs; 0.5.1-5 carried the same before gandalf existed. hyprlock --version runs on it under qemu-ppc64le -cpu power8 with LD_BIND_NOW=1; an lxv control SIGILLs (rc 132) (2026-11-23).
+crypto++	power8	1	5 darn in usr/lib/libcryptopp.so.8.9.0 (gandalf excuses 4 per file): 3 in DARN::GenerateBlock, reached only after DARN::DARN() throws unless HasDARN(); 1 each in CPU_ProbePower9/CPU_ProbeDARN, SIGILL-trapped probes run after the AT_HWCAP2 query fails. Under qemu-ppc64le -cpu power8: HasDARN=0, DARN refused, rc 0; power9: HasDARN=1, generates; bare darn control rc 132 on power8 (2026-11-23).
