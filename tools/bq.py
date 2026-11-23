@@ -1894,11 +1894,68 @@ def rehydrate_sysroot(st, order, args):
         print("bq: restage leaves out %s (the JDK is the superset)"
               % ", ".join("%s<%s" % (p, q) for p, q in sorted(skip.items())))
 
+    # Pool packages that change what other builds detect are kept out of the
+    # base, and unstaged if an earlier run put them there; stage-deps still
+    # stages them for a recipe that depends on them. See base-exclude.tsv.
+    excl = base_excluded() & set(names)
+    if excl:
+        for n in sorted(excl):
+            unstage(n, args.sysroot)
+        names = [n for n in names if n not in excl]
+        print("bq: restage leaves out %s (tools/base-exclude.tsv: staged only "
+              "for recipes that ask)" % ", ".join(sorted(excl)))
+
     if names:
         sysroot_add(names, args.sysroot)
         staged.update(names)
         st["staged"] = sorted(staged)
         print("bq: restaged %d packages into %s" % (len(names), args.sysroot))
+
+
+BASE_EXCLUDE = os.path.join(TOOLS, "base-exclude.tsv")
+
+
+def base_excluded():
+    """Names in tools/base-exclude.tsv (first column; # starts a comment)."""
+    out = set()
+    try:
+        with open(BASE_EXCLUDE) as fh:
+            for line in fh:
+                line = line.split("#", 1)[0].strip()
+                if line:
+                    out.add(line.split("\t")[0].strip())
+    except OSError:
+        pass
+    return out
+
+
+def unstage(name, sysroot):
+    """Take a staged package back out of a sysroot: the files its .bq-staged
+    record lists, the directories that leaves empty, then the record."""
+    st_dir = os.path.join(sysroot, ".bq-staged")
+    try:
+        with open(os.path.join(st_dir, name + ".files")) as fh:
+            rels = [l for l in fh.read().split("\n") if l and not l.endswith("/")]
+    except OSError:
+        rels = []
+    root = os.path.realpath(sysroot)
+    for rel in rels:
+        p = os.path.join(root, rel)
+        if not (os.path.islink(p) or os.path.isfile(p)):
+            continue
+        os.unlink(p)
+        d = os.path.dirname(p)
+        while d.startswith(root + os.sep):
+            try:
+                os.rmdir(d)
+            except OSError:
+                break
+            d = os.path.dirname(d)
+    for ext in (".pkg", ".files"):
+        try:
+            os.unlink(os.path.join(st_dir, name + ext))
+        except OSError:
+            pass
 
 
 def preflight_deps(recipedir, staged):
@@ -2362,6 +2419,64 @@ def java_default(layers, recipedir, log):
         fh.write("bq: archlinux-java: default -> %s (%s)\n" % (choice, why))
 
 
+# SGML catalogs. sgml-common's install-catalog, run from the install scripts of
+# docbook-sgml, docbook-sgml31, docbook-dsssl and the like, registers each
+# package's catalog under /etc/sgml, ending in a CATALOG line for it (through
+# an /etc/sgml/*.cat file) in /etc/sgml/catalog, which OpenSP and OpenJade read
+# by default. The sysroot runs no install scripts, so a staged DTD stayed
+# invisible to nsgmls: docbook-utils 0.6.15 failed on its own documentation
+# ("no system identifier could be generated" for DocBook V3.1), and so would
+# anything running its docbook2man (fontconfig, ijs, wpa_supplicant ...).
+#
+# sgml_catalog() writes /etc/sgml/catalog into the top layer, naming every
+# catalog the overlay shows under /usr/share/sgml -- what those scripts add up
+# to -- unless the host has one of its own (host /etc is the top /etc layer).
+# Rewritten every build, and removed again when nothing is staged, so one
+# recipe's catalogs never outlive it in a serial run's shared sysroot.
+
+SGML_DIR = "usr/share/sgml"
+SGML_CATALOG = "etc/sgml/catalog"
+SGML_MARK = "-- written by bq's sgml_catalog(); see tools/bq.py --"
+
+
+def sgml_catalog(layers, log):
+    if not layers or os.path.exists("/" + SGML_CATALOG):
+        return
+    cats = set()
+    for root in ["/"] + list(layers):
+        top = os.path.join(root, SGML_DIR)
+        for dirpath, _dirs, files in os.walk(top):
+            for f in files:
+                if f != "catalog" and not f.endswith(".cat"):
+                    continue
+                rel = os.path.relpath(os.path.join(dirpath, f), root)
+                shown = _merged_file(layers, rel)
+                if shown or (root == "/" and os.path.exists("/" + rel)):
+                    cats.add("/" + rel)
+    out = os.path.join(layers[-1], SGML_CATALOG)
+    ours = False
+    if os.path.lexists(out):
+        try:
+            with open(out) as fh:
+                ours = fh.readline().strip() == SGML_MARK
+        except OSError:
+            ours = False
+    if not cats:
+        if ours:
+            os.unlink(out)
+        return
+    if os.path.lexists(out) and not ours:
+        return                      # a staged package shipped its own
+    text = SGML_MARK + "\n" + "".join('CATALOG "%s"\n' % c for c in sorted(cats))
+    os.makedirs(os.path.dirname(out), exist_ok=True)
+    if os.path.lexists(out):
+        os.unlink(out)              # a new entry: never write through a lower copy
+    with open(out, "w") as fh:
+        fh.write(text)
+    with open(log, "a") as fh:
+        fh.write("bq: sgml catalogs: %d in /etc/sgml/catalog\n" % len(cats))
+
+
 def disk_free_gib(path):
     st = os.statvfs(path)
     return st.f_bavail * st.f_frsize / 2**30
@@ -2593,6 +2708,15 @@ def build_one(pkgbase, recipe_src, args, st, slot):
     # qpdf, openvdb and libcaca builds had all done this since 2026-10-31.
     env["TEXMFVAR"] = os.path.join(work, ".texmf-var")
     env["TEXMFCONFIG"] = os.path.join(work, ".texmf-config")
+    # The XDG cache, private to this build for the same reason. Unset, it is
+    # ~/.cache, and tools answer from the user's caches instead of the build's
+    # own view: fontconfig's user cache for /usr/share/fonts/TTF predates the
+    # staged fonts, so nasm 3.02's fc-match RobotoMono-Bold got the host's
+    # JetBrains Mono and its manual failed ("no font found"). ccache keeps its
+    # explicit CCACHE_DIR; Go's build cache is pinned where it always was, so
+    # its reuse across builds is unchanged.
+    env.setdefault("GOCACHE", os.path.join(os.path.expanduser("~"), ".cache", "go-build"))
+    env["XDG_CACHE_HOME"] = os.path.join(work, ".cache")
 
     # What texlive's pacman hooks would have done to the staged TeX; see
     # texlive_hooks(). Only for recipes that ask for TeX.
@@ -2603,6 +2727,9 @@ def build_one(pkgbase, recipe_src, args, st, slot):
 
     # What the JDKs' install hook would have done; see java_default().
     java_default(layers, work, log)
+
+    # What sgml-common's install-catalog would have done; see sgml_catalog().
+    sgml_catalog(layers, log)
 
     fetch_sources(work, conf, pre, env, log, slot, args.timeout)
 
@@ -3396,5 +3523,23 @@ def main():
     return args.fn(args)
 
 
+def restore_interrupt_signals():
+    """Undo SIGINT/SIGQUIT being ignored on entry.
+
+    A job started in the background of a non-interactive shell (`setsid bq ...
+    &`, how every long run is launched) begins with SIGINT and SIGQUIT set to
+    SIG_IGN, and an ignored signal stays ignored across exec: every makepkg,
+    make and test under bq inherited it (SigIgn 0x6). Arch's chroot builds
+    never run that way, and bmake's boot-strap tests, which interrupt a child
+    make, failed on it. A handler is reset to the default on exec, so
+    installing Python's own SIGINT handler gives the children the default."""
+    import signal
+    if signal.getsignal(signal.SIGINT) == signal.SIG_IGN:
+        signal.signal(signal.SIGINT, signal.default_int_handler)
+    if signal.getsignal(signal.SIGQUIT) == signal.SIG_IGN:
+        signal.signal(signal.SIGQUIT, signal.SIG_DFL)
+
+
 if __name__ == "__main__":
+    restore_interrupt_signals()
     sys.exit(main())

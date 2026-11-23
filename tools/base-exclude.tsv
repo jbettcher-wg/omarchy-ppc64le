@@ -1,0 +1,8 @@
+# tools/base-exclude.tsv -- pool packages bq's rehydrate keeps OUT of the base
+# sysroot. Everything else in the pool is restaged there, so builds see our
+# own builds rather than the host's; these change what other builds detect, so
+# stage-deps stages them only for a recipe that depends on them, as Arch's
+# chroot installs them only for such a recipe. An entry already in the base is
+# unstaged at the next run's start.
+# name<TAB>reason
+gtk2-compat	Shim: gtk+-2.0.pc (and -x11, -unix-print) link to the gtk+-3.0 files. In the base every build saw GTK 2 as GTK 3, and suil 0.10.26 built its gtk2 module against GTK 3 headers and failed. Arch's chroot has it only for pinentry, which makedepends it (2026-11-23).
