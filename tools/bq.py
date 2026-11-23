@@ -2434,6 +2434,10 @@ def java_default(layers, recipedir, log):
 # Rewritten every build, and removed again when nothing is staged, so one
 # recipe's catalogs never outlive it in a serial run's shared sysroot.
 
+# Entries of the builder's ~/.config a build must not see; see the XDG_CONFIG_HOME
+# comment in the build path. fontconfig: the desktop's font preferences.
+HIDDEN_USER_CONFIG = {"fontconfig"}
+
 SGML_DIR = "usr/share/sgml"
 SGML_CATALOG = "etc/sgml/catalog"
 SGML_MARK = "-- written by bq's sgml_catalog(); see tools/bq.py --"
@@ -2717,6 +2721,21 @@ def build_one(pkgbase, recipe_src, args, st, slot):
     # its reuse across builds is unchanged.
     env.setdefault("GOCACHE", os.path.join(os.path.expanduser("~"), ".cache", "go-build"))
     env["XDG_CACHE_HOME"] = os.path.join(work, ".cache")
+    # The builder's ~/.config, minus what changes build output. Arch builds in a
+    # chroot with no user configuration. Omarchy's user fonts.conf maps
+    # monospace to JetBrains Mono, so nasm 3.02's fc-match RobotoMono-Bold
+    # returned it and nasm's manual failed ("no font found"), with the right
+    # font staged. Everything else is linked through: POWERarm's own config
+    # (emulated tools in prepare/build need it) and git's (url rewrites).
+    _real_cfg = (os.environ.get("XDG_CONFIG_HOME")
+                 or os.path.join(os.path.expanduser("~"), ".config"))
+    _cfg = os.path.join(work, ".config")
+    os.makedirs(_cfg, exist_ok=True)
+    if os.path.isdir(_real_cfg):
+        for _n in os.listdir(_real_cfg):
+            if _n not in HIDDEN_USER_CONFIG and not os.path.lexists(os.path.join(_cfg, _n)):
+                os.symlink(os.path.join(_real_cfg, _n), os.path.join(_cfg, _n))
+    env["XDG_CONFIG_HOME"] = _cfg
 
     # What texlive's pacman hooks would have done to the staged TeX; see
     # texlive_hooks(). Only for recipes that ask for TeX.
