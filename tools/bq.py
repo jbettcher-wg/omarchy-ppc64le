@@ -1872,6 +1872,28 @@ def rehydrate_sysroot(st, order, args):
         pass
     names = sorted(set(names) | repo_names)
 
+    # One copy of a path fits in the sysroot, and split packages that are
+    # nested runtimes all ship it: jdk17-openjdk, jre17-openjdk and
+    # jre17-openjdk-headless each carry lib/modules. Extracted in name order,
+    # the JRE's 84 MB image (no jdk.compiler) landed over the JDK's 131 MB one,
+    # so the staged javac died "Module jdk.compiler not found" (libbluray
+    # 1.5.1, 2026-11-22). Leave a JRE out when its JDK is staged.
+    skip = superseded_siblings(names)
+    if skip:
+        st_dir = os.path.join(args.sysroot, ".bq-staged")
+        for p, q in sorted(skip.items()):
+            # A sibling restaged before this rule left its files on top of
+            # q's; dropping both records makes sysroot-add re-extract q.
+            if os.path.exists(os.path.join(st_dir, p + ".pkg")):
+                for n, ext in ((p, ".pkg"), (p, ".files"), (q, ".pkg")):
+                    try:
+                        os.unlink(os.path.join(st_dir, n + ext))
+                    except OSError:
+                        pass
+        names = [n for n in names if n not in skip]
+        print("bq: restage leaves out %s (the JDK is the superset)"
+              % ", ".join("%s<%s" % (p, q) for p, q in sorted(skip.items())))
+
     if names:
         sysroot_add(names, args.sysroot)
         staged.update(names)
@@ -1938,6 +1960,24 @@ def stage_deps(pkgbase, recipedir, sysroot, log, lowers=()):
         if "not in Arch POWER and not yet built:" in ln:
             absent = ln.split(":", 1)[1].split()
     return absent
+
+
+def superseded_siblings(names):
+    """{JRE: JDK} for OpenJDK runtimes in `names` whose JDK is there too.
+
+    Each of jdkN-openjdk, jreN-openjdk and jreN-openjdk-headless is a whole
+    runtime in the same paths (only the JDK has jdk.compiler in lib/modules),
+    and the JDK is the superset. Package metadata cannot say so -- the JDK
+    conflicts with the JREs exactly as hdf5-openmpi conflicts with hdf5, an
+    alternative and not a superset -- so this is a rule about OpenJDK's
+    packaging, by name."""
+    have = set(names)
+    out = {}
+    for n in names:
+        m = re.match(r"jre(\d*)-openjdk(?:-headless)?$", n)
+        if m and "jdk%s-openjdk" % m.group(1) in have:
+            out[n] = "jdk%s-openjdk" % m.group(1)
+    return out
 
 
 def sysroot_add(names, sysroot, lowers=()):
@@ -2179,6 +2219,108 @@ def texlive_hooks(layers, pre, env, wrap, log):
     return sysvar
 
 
+# ---------------------------------------------------------------------------
+# archlinux-java, the JDKs' install hook
+# ---------------------------------------------------------------------------
+#
+# java-runtime-common ships /usr/lib/jvm/default and default-runtime as
+# symlinks to /dev/null: owned placeholders that each JDK's post_install
+# repoints with `archlinux-java set` when no default is set yet. stage-deps
+# runs no install scripts, so once our java-runtime-common 3-6 (2026-11-21)
+# was in the pool its placeholders hid the host's working default,
+# /usr/bin/javac led to /dev/null, and libbluray 1.5.1 died "Could not execute
+# Java compiler: javac".
+#
+# java_default() does what that hook does in Arch's clean chroot, where the
+# recipe's JDK is the only one installed. It points both links at the JDK the
+# recipe pins (java-environment=N or jdkN-openjdk -> java-N-openjdk, which
+# stage-deps stages by name), else the newest staged JDK, else the host's
+# default. Without a staged java-runtime-common it does nothing: the host's
+# own default shows through.
+
+JVM = "usr/lib/jvm"
+
+
+def _jvm_ok(layers, name):
+    """True if the overlay shows a JVM at usr/lib/jvm/<name>."""
+    rel = os.path.join(JVM, name, "bin", "java")
+    p = _merged_file(layers, rel)
+    return os.path.exists(p if p else "/" + rel)
+
+
+def _jvm_names(root):
+    d = os.path.join(root, JVM)
+    if not os.path.isdir(d):
+        return set()
+    return {n for n in os.listdir(d)
+            if n.startswith("java-") and not os.path.islink(os.path.join(d, n))}
+
+
+def _jvm_major(name):
+    m = re.match(r"java-(\d+)-", name)
+    return int(m.group(1)) if m else -1
+
+
+def java_default(layers, recipedir, log):
+    if not layers:
+        return
+    shown = _merged_file(layers, os.path.join(JVM, "default"))
+    if shown is None:
+        return                      # no staged placeholder; the host's shows
+    try:
+        target = os.readlink(shown)
+    except OSError:
+        return
+    # Decided afresh every build, not only when the link is broken: a serial
+    # run's top layer is the shared sysroot, so the last build's choice would
+    # otherwise stick to the next recipe.
+    pin = None
+    try:
+        out = subprocess.run([os.path.join(TOOLS, "extract-deps.sh"),
+                              os.path.join(recipedir, "PKGBUILD")],
+                             capture_output=True, text=True, timeout=120).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        out = ""
+    for line in out.splitlines():
+        kind, _, dep = line.partition("\t")
+        if kind in ("DEP", "MAKEDEP", "CHECKDEP"):
+            m = (re.match(r"java-(?:environment|runtime|runtime-headless)=(\d+)$", dep)
+                 or re.match(r"(?:jdk|jre)(\d+)-openjdk", dep))
+            if m:
+                pin = m.group(1)
+                break
+    choice = why = None
+    if pin and _jvm_ok(layers, "java-%s-openjdk" % pin):
+        choice, why = "java-%s-openjdk" % pin, "the recipe pins Java %s" % pin
+    if not choice:
+        staged = set().union(*(_jvm_names(l) for l in layers))
+        ok = sorted((n for n in staged if _jvm_ok(layers, n)), key=_jvm_major)
+        if ok:
+            choice, why = ok[-1], "newest staged JVM"
+    if not choice:
+        try:
+            ht = os.path.basename(os.readlink("/" + JVM + "/default").rstrip("/"))
+        except OSError:
+            ht = None
+        if ht and ht != "null" and _jvm_ok(layers, ht):
+            choice, why = ht, "the host's default"
+    if choice and target == choice:
+        return
+    with open(log, "a") as fh:
+        if not choice:
+            fh.write("bq: archlinux-java: /usr/lib/jvm/default -> %s and no JVM "
+                     "to point it at\n" % target)
+            return
+        top = os.path.join(layers[-1], JVM)
+        os.makedirs(top, exist_ok=True)
+        for link in ("default", "default-runtime"):
+            p = os.path.join(top, link)
+            if os.path.lexists(p):
+                os.unlink(p)        # a new entry: never write through a lower copy
+            os.symlink(choice, p)
+        fh.write("bq: archlinux-java: default -> %s (%s)\n" % (choice, why))
+
+
 def disk_free_gib(path):
     st = os.statvfs(path)
     return st.f_bavail * st.f_frsize / 2**30
@@ -2403,6 +2545,9 @@ def build_one(pkgbase, recipe_src, args, st, slot):
         _texvar = texlive_hooks(layers, pre, env, slot.wrap, log)
         if _texvar:
             env["TEXMFSYSVAR"] = _texvar
+
+    # What the JDKs' install hook would have done; see java_default().
+    java_default(layers, work, log)
 
     fetch_sources(work, conf, pre, env, log, slot, args.timeout)
 

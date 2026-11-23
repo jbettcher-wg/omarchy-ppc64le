@@ -38,9 +38,21 @@ for cand in "$recipedir" "$_local" "$BUILDROOT/build/$pkg"; do
 done
 [ -n "${f:-}" ] || { echo "stage-deps: no PKGBUILD for $pkg"; exit 2; }
 
-mapfile -t deps < <("$here/extract-deps.sh" "$f" \
-  | awk -F'\t' '$1=="DEP"||$1=="MAKEDEP"||$1=="CHECKDEP"{print $2}' \
-  | sed -E 's/[<>=].*//' | sort -u)
+mapfile -t rawdeps < <("$here/extract-deps.sh" "$f" \
+  | awk -F'\t' '$1=="DEP"||$1=="MAKEDEP"||$1=="CHECKDEP"{print $2}')
+mapfile -t deps < <(printf '%s\n' "${rawdeps[@]}" | sed -E 's/[<>=].*//' | sort -u)
+
+# A pinned Java (java-environment=N, java-runtime=N, java-runtime-headless=N)
+# also stages that JDK/JRE by name, as Arch's chroot would install it.
+# Stripping the version left only the virtual, whose first provider is
+# jdk-openjdk: libbluray 1.5.1 (java-environment=17) was handed JDK 27.
+# Added only when the package exists -- the newest major has no jdkN-openjdk
+# name, it IS jdk-openjdk -- and bq's java_default() then points
+# /usr/lib/jvm/default at the same JDK.
+mapfile -t javapin < <(printf '%s\n' "${rawdeps[@]}" | sed -nE \
+  -e 's/^java-environment=([0-9]+)$/jdk\1-openjdk/p' \
+  -e 's/^java-runtime=([0-9]+)$/jre\1-openjdk/p' \
+  -e 's/^java-runtime-headless=([0-9]+)$/jre\1-openjdk-headless/p')
 
 # What can satisfy a dependency, including by *providing* it.
 #
@@ -77,9 +89,19 @@ fi
 
 have_ours() { ls "$REPO"/${1}-[0-9]*.pkg.tar.zst >/dev/null 2>&1; }
 
+for _p in "${javapin[@]}"; do
+  if have_ours "$_p" || pacman -Si "$_p" >/dev/null 2>&1; then deps+=("$_p"); fi
+done
+
 want=(); ours=(); absent=()
 for d in "${deps[@]}"; do
   [ -n "$d" ] || continue
+  # A JRE is its JDK minus jdk.compiler, in the same paths: staged after the
+  # JDK it overwrote lib/modules and javac broke. Stage the JDK instead (see
+  # superseded_siblings() in bq.py).
+  if [[ $d =~ ^jre([0-9]*)-openjdk(-headless)?$ ]] && have_ours "jdk${BASH_REMATCH[1]}-openjdk"; then
+    d=jdk${BASH_REMATCH[1]}-openjdk
+  fi
   # Our own build wins over whatever is installed.  Checking "is it installed"
   # first meant a package we had deliberately rebuilt was skipped in favour of
   # the older system copy: attica needs ECM >= 6.29 and kept finding the
