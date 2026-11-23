@@ -50,3 +50,4 @@ mariadb	power8	60	54 measured: 8 dcbstps + 1 phwsync in each of 6 server binarie
 mariadb	power9	60	As power8: the same ISA 3.1 pmem flush, above both floors.
 mariadb-libs	power8	10	9 measured (libmariadbd): 8 dcbstps + 1 phwsync. As mariadb.
 mariadb-libs	power9	10	As power8.
+hyprgraphics	power8	280	254 measured, all in usr/lib/libhyprgraphics.so.0.5.1: libgcc float128 IFUNC objects (39 xscmpuqp, 37 xsmulqp, 33 lxv, ... as hyprland), 11 IRELATIVE relocs; 0.5.1-5 carried the same before gandalf existed. hyprlock --version runs on it under qemu-ppc64le -cpu power8 with LD_BIND_NOW=1; an lxv control SIGILLs (rc 132) (2026-11-23).
