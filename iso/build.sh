@@ -97,6 +97,15 @@ fi
 REPO_DB="$REPO_POOL/$REPO_NAME.db"
 MEDIUM_DIR="omp-repo/$REPO_NAME"
 DEFAULT_REPO_SERVER="$REPO_BASE_URL/$REPO_NAME"
+# A POWER9 system prefers [omarchy-power9] and falls back to the baseline pool
+# for everything the optimised pool does not carry: build-only tools are built
+# once, POWER8-legal, in the baseline pool only, and so is anything not worth a
+# POWER9 build. The baseline pool itself has no fallback of ours.
+BASELINE_REPO_NAME=""
+if [[ $REPO_NAME == omarchy-power9 ]]; then
+  BASELINE_REPO_NAME="omarchy-ppc64le"
+  BASELINE_REPO_SERVER="${BASELINE_REPO_SERVER:-$REPO_BASE_URL/$BASELINE_REPO_NAME}"
+fi
 
 # The kernel follows the pool the same way the directory does, and for the same
 # reason: the live medium has to BOOT on the machine it is handed to before the
@@ -156,6 +165,11 @@ if ((PRINT_CONFIG)); then
     "$((BUNDLE_REPO))"
   printf 'servers baked in:\n'
   printf '      %s\n' "${_servers[@]}"
+  if [[ -n $BASELINE_REPO_NAME ]]; then
+    printf 'fallback repo : [%s]  %s\n' "$BASELINE_REPO_NAME" "$BASELINE_REPO_SERVER"
+  else
+    printf 'fallback repo : (none)\n'
+  fi
   exit 0
 fi
 
@@ -290,6 +304,13 @@ printf '%s\n' "$REPO_NAME" > "$inst/share/repo-name.conf"
 # booted. omp-install derives the same default from the repo name, but a
 # `--kernel` given here (say linux-omarchy-64k) has to reach the install too.
 printf '%s\n' "$KERNEL_PKG" > "$inst/share/kernel-pkg.conf"
+# The fallback pool for the installed system, read by omp-install like the two
+# above. Absent for the baseline ISO, whose pool has no fallback of ours.
+rm -f "$inst/share/baseline-repo-name.conf" "$inst/share/baseline-repo-servers.conf"
+if [[ -n $BASELINE_REPO_NAME ]]; then
+  printf '%s\n' "$BASELINE_REPO_NAME" > "$inst/share/baseline-repo-name.conf"
+  printf '%s\n' "$BASELINE_REPO_SERVER" > "$inst/share/baseline-repo-servers.conf"
+fi
 
 # The live system's /etc/pacman.conf comes from the pacman package, so without
 # this the live environment knows nothing about [$REPO_NAME] -- pacman -Sy
@@ -299,10 +320,17 @@ printf '%s\n' "$KERNEL_PKG" > "$inst/share/kernel-pkg.conf"
 # is a directory on the machine that ran this script and means nothing here.
 _live="$rendered/airootfs/etc/pacman.conf"
 mkdir -p "$(dirname "$_live")"
-awk -v servers="$(printf '%s\n' "${_servers[@]}" | grep . | sed 's/^/Server = /')" '
+_fallback=""
+[[ -n $BASELINE_REPO_NAME ]] && _fallback=$(printf '[%s]\nSigLevel = PackageNever DatabaseOptional TrustAll\nServer = %s\n' \
+  "$BASELINE_REPO_NAME" "$BASELINE_REPO_SERVER")
+awk -v servers="$(printf '%s\n' "${_servers[@]}" | grep . | sed 's/^/Server = /')" -v fallback="$_fallback" '
   /^Server = file:\/\/@OMP_REPO_DIR@/ { print servers; next }
+  /^\[base-any\]$/ && fallback != "" { print fallback; print "" }
   { print }
 ' "$PROFILE/pacman.conf" > "$_live"
+if [[ -n $BASELINE_REPO_NAME ]] && ! grep -qx "\[$BASELINE_REPO_NAME\]" "$_live"; then
+  echo "build.sh: live pacman.conf has no [$BASELINE_REPO_NAME] fallback stanza" >&2; exit 1
+fi
 # Non-comment lines only: the profile explains the placeholder in a comment,
 # and that comment is still true for the build-side conf.
 if grep -vE '^\s*#' "$_live" | grep -q "@OMP_REPO_DIR@"; then

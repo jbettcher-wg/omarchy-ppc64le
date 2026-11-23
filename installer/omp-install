@@ -368,6 +368,27 @@ elif ((!${#OMP_REPO_SERVERS[@]})) && [[ -r $OMP_SHARE/repo-servers.conf ]]; then
   done < "$OMP_SHARE/repo-servers.conf"
 fi
 ((${#OMP_REPO_SERVERS[@]})) || OMP_REPO_SERVERS=("$OMP_REPO_SERVER")
+# The baseline fallback pool, the same way: command line first, then what
+# iso/build.sh baked in. A POWER9 ISO bakes [omarchy-ppc64le] here, so the
+# installed system prefers [omarchy-power9] and falls back to the baseline for
+# everything the optimised pool does not carry (build-only tools are built
+# once, POWER8-legal, in the baseline pool only).
+_baked_baseline=0
+if [[ -z $OMP_BASELINE_REPO_NAME && -r $OMP_SHARE/baseline-repo-name.conf ]]; then
+  read -r _n < "$OMP_SHARE/baseline-repo-name.conf" || true
+  _n=${_n%%#*}; _n=${_n// /}
+  [[ -n $_n && $_n != "$OMP_REPO_NAME" ]] && { OMP_BASELINE_REPO_NAME=$_n; _baked_baseline=1; }
+fi
+# Baked servers belong to the baked name only: a --baseline-repo-name given
+# without --baseline-repo-server still gets the warning below, not someone
+# else's server.
+if ((_baked_baseline)) && ((!${#OMP_BASELINE_REPO_SERVERS[@]})) \
+   && [[ -r $OMP_SHARE/baseline-repo-servers.conf ]]; then
+  while read -r _l; do
+    _l=${_l%%#*}; _l=${_l// /}
+    [[ -n $_l ]] && OMP_BASELINE_REPO_SERVERS+=("$_l")
+  done < "$OMP_SHARE/baseline-repo-servers.conf"
+fi
 
 # Applied to each pool's server list in turn, so the second pool gets the same
 # medium-moved handling and the same target-mount guard as the first.
