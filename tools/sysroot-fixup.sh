@@ -28,14 +28,20 @@ if [ -z "${PC_PREFIX:-}" ]; then
 fi
 
 _vars='prefix|exec_prefix|libdir|includedir|datarootdir|datadir|sharedstatedir|sysconfdir'
+if [ "$PC_PREFIX" = usr ]; then _from=$SYSROOT/usr; _to=/usr
+else _from=/usr; _to=$SYSROOT/usr; fi
+# Only regular files, and only those that need the change. `sed -i` on a
+# symlink replaces the link with a copy, and a copy moves ${pcfiledir}:
+# vapoursynth 77 and pybind11 link their .pc from site-packages with
+# prefix=${pcfiledir}/.., so the copies pointed at /usr/lib/include and mpv
+# 0.42 lost VSScript4.h (2026-11-23). Unconditional sed also rewrote every .pc
+# in the sysroot on each staging. grep -r (not -R) skips symlinks it meets
+# while recursing; pkg-config follows them, so under the overlay they are right
+# as they are. Without the overlay a linked .pc keeps its target's paths.
 for d in "$SYSROOT/usr/lib/pkgconfig" "$SYSROOT/usr/share/pkgconfig" "$SYSROOT/usr/lib/cmake"; do
   [ -d "$d" ] || continue
-  find "$d" -name '*.pc' | while read -r pc; do
-    if [ "$PC_PREFIX" = usr ]; then
-      sed -i -E "s#^($_vars)=$SYSROOT/usr(/|\$)#\1=/usr\2#" "$pc"
-    else
-      sed -i -E "s#^($_vars)=/usr(/|\$)#\1=$SYSROOT/usr\2#" "$pc"
-    fi
+  grep -rlE --include='*.pc' "^($_vars)=$_from(/|\$)" "$d" 2>/dev/null | while read -r pc; do
+    sed -i -E "s#^($_vars)=$_from(/|\$)#\1=$_to\2#" "$pc"
   done
 done
 
