@@ -144,5 +144,11 @@ echo "writing $(basename "$DB") ..."
 # NOT --files either: it does not exist in pacman 7.1's repo-add, and it is not
 # needed -- repo-add regenerates <repo>.files.tar.gz alongside the .db in the
 # same run. Verified: both come out with 1298 entries and the same mtime.
-repo-add -q "$DB" "${bestfile[@]}" || { echo "repo-add failed" >&2; exit 1; }
+#
+# In a UTF-8 locale: under C/POSIX (a non-interactive ssh session, say) the
+# bsdtar that lists each package for the .files database cannot convert
+# non-ASCII path names ("Pathname can't be converted from UTF-8 to current
+# locale") and leaves them out. go's issue27836.dir/Þfoo.go and Þmain.go were
+# missing from omarchy-ppc64le.files that way (2026-11-23).
+LC_ALL=C.UTF-8 repo-add -q "$DB" "${bestfile[@]}" || { echo "repo-add failed" >&2; exit 1; }
 echo "done: $newest packages in $(basename "$DB")"
