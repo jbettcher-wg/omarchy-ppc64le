@@ -45,6 +45,9 @@ COMMIT=0
 [ "${1:-}" = "--commit" ] && COMMIT=1
 
 [ -d "$REPO" ] || { echo "no repo at $REPO" >&2; exit 2; }
+# Resolved before the cd below: $0 may be relative.
+HOLDFILE=$(dirname "$(readlink -f "$0")")/publish-hold.tsv
+[ -f "$HOLDFILE" ] || { echo "no hold list at $HOLDFILE" >&2; exit 2; }
 cd "$REPO" || exit 2
 
 # Pick the newest build of each pkgname. pkgver may not contain '-', so the last
@@ -81,6 +84,19 @@ if [ -f "$DB" ]; then
   done < <(tar -tzf "$DB" 2>/dev/null | grep -oE '^[^/]+/' )
 fi
 
+# Held back: built and sitting in the pool, but not to be published until it is
+# released. One row per pkgname in tools/publish-hold.tsv, "<name><TAB><reason>".
+# repo-add is never handed a held name's newer file, so the deployed entry (or
+# its absence) stays exactly as it is; delete the row to release it.
+held=()
+while IFS=$'\t' read -r n why; do
+  case "$n" in ''|'#'*) continue ;; esac
+  [ -n "${bestfile[$n]:-}" ] || continue
+  [ "${have[$n]:-}" = "${best[$n]}" ] && continue   # already deployed: nothing to hold
+  held+=("$n ${best[$n]} (deployed: ${have[$n]:-none}) -- $why")
+  unset 'bestfile[$n]' 'best[$n]'
+done < "$HOLDFILE"
+
 changed=(); added=()
 for n in "${!bestfile[@]}"; do
   if [ -z "${have[$n]:-}" ]; then added+=("$n ${best[$n]}")
@@ -93,6 +109,8 @@ echo "new in this pass  : ${#added[@]}"
 printf '    %s\n' "${added[@]:-}" | sed '/^    $/d' | sort | head -40
 echo "updated           : ${#changed[@]}"
 printf '    %s\n' "${changed[@]:-}" | sed '/^    $/d' | sort | head -60
+echo "held back         : ${#held[@]}   ($(basename "$HOLDFILE"))"
+printf '    %s\n' "${held[@]:-}" | sed '/^    $/d' | sort
 
 # Same-version rebuilds. pacman compares versions, not contents: a package
 # rebuilt without a pkgrel bump replaces its file here and the db entry follows,
@@ -151,4 +169,4 @@ echo "writing $(basename "$DB") ..."
 # locale") and leaves them out. go's issue27836.dir/Þfoo.go and Þmain.go were
 # missing from omarchy-ppc64le.files that way (2026-11-23).
 LC_ALL=C.UTF-8 repo-add -q "$DB" "${bestfile[@]}" || { echo "repo-add failed" >&2; exit 1; }
-echo "done: $newest packages in $(basename "$DB")"
+echo "done: ${#bestfile[@]} packages in $(basename "$DB")"
