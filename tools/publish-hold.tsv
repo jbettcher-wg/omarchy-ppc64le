@@ -1,5 +1,5 @@
 # Packages built into a pool but held back from publishing (tools/repo-publish.sh).
 # <pkgname><TAB><reason>. The deployed db keeps its current entry for a held name;
 # delete the row to release it.
-dav1d	1.5.4-1.1 carries the unreleased VSX port (MC and inverse transforms); held until it is released (2026-11-24)
-dav1d-doc	built with dav1d 1.5.4-1.1; released with it
+dav1d	1.5.5-1.1 carries the unreleased VSX port (12 patches: MC, transforms, grain, CDEF, loop filter, warp, Wiener); held until it is released (first held 2026-11-24)
+dav1d-doc	built with dav1d 1.5.5-1.1; released with it

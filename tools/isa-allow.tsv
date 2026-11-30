@@ -17,7 +17,7 @@ libquadmath	power8	280	254 measured. Same libgcc float128 IFUNC objects.
 libquadmath	power9	10	4 measured. float128-p10 IFUNC variant.
 libgccjit	power8	280	254 measured. Same libgcc float128 IFUNC objects.
 gcc-rust	power8	280	254 measured. Same libgcc float128 IFUNC objects, in crab1.
-dav1d	power8	9900	8960 measured. dav1d's PPC asm picks its POWER9 tier from dav1d_get_cpu_flags (HWCAP2). Documented runtime-dispatch class (CLAUDE.local 5a).
+dav1d	power8	8000	7679 measured (1.5.5-1.1, 2026-11-30). Every one is in the two pwr9 objects, itx_tmpl and loopfilter_tmpl (checked per object); their functions are only installed when dav1d_get_cpu_flags finds ISA 3.0 in AT_HWCAP2. The package also decodes correctly under qemu -cpu power8.
 libgcrypt	power8	3300	2939 measured. Cipher and hash implementations selected by libgcrypt's hwfeatures detection. Documented runtime-dispatch class.
 openssl	power8	1850	1663 measured. OPENSSL_ppccap selects the POWER9/POWER10 asm (PPC_MADD300 / PPC_BRD31). Documented runtime-dispatch class.
 openssl	power9	260	229 measured. OPENSSL_ppccap's POWER10 paths (PPC_BRD31).
@@ -26,7 +26,9 @@ openssl-1.1	power9	260	227 measured. As openssl.
 openssl-3	power8	1850	1663 measured (libcrypto 1660 + legacy.so 3): the identical 107-mnemonic histogram as openssl 3.6.3's libcrypto, i.e. OPENSSL_ppccap's POWER9/POWER10 asm. KAT (sha2/sha3, aes-256-gcm, chacha20-poly1305, p256/p384/p521 mul, x25519, modexp2048) under qemu-ppc64le -cpu power8 -L <baseline sysroot> matches native; power9/power10 runs match too. Controls fire: maddld SIGILL on power8, brd SIGILL on power9 (2026-11-22, /var/tmp/sweep/osslproof).
 openssl-3	power9	260	As openssl power9 (OPENSSL_ppccap's POWER10 paths, PPC_BRD31). KAT under qemu -cpu power9 matches native; brd control SIGILLs on power9.
 nettle	power8	110	99 measured. Nettle's fat build selects POWER9 code by HWCAP2. Documented runtime-dispatch class.
+zlib-ng	power8	30	26 measured (2.3.3-2): identical histogram to zlib-ng-compat (12 lxvx, 6 vctzlsbb, 6 vcmpneb, 2 stxv in compare256_power9.c), gated by power_features.c (PPC_FEATURE2_ARCH_3_00).
 zlib-ng-compat	power8	30	26 measured. zlib-ng's runtime CPU detection selects its POWER9 functions. Documented runtime-dispatch class.
+libnxz	power8	4	2 measured (0.65-1): 1 copy + 1 paste. in usr/lib/libnxz.so.0.0.65 (gzip_vas.c VAS window CRB submit, reached only after opening /dev/crypto/nx-gzip, which exists only on POWER9+ VAS hardware). Under qemu-ppc64le -cpu power8 -L <baseline sysroot>, libnxz loads and runs its constructor + open_device_nodes with 0 SIGILL while host-glibc and cnttzd controls trap (rc 132) (2026-11-30).
 docker	power8	290	256 measured. docker-init is a static binary carrying static glibc's IFUNC variants and libgcc's float128 objects. The Go binaries are covered by the Go rule.
 nss	power8	10	8 measured. Constant tables in freebl's assembly that decode as impossible instructions (e.g. maddhd r3,r10,r20,r1); identical in every build.
 nss	power9	4	2 measured. The same freebl tables.
