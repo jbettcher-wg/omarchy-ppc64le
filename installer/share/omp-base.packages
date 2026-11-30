@@ -244,11 +244,12 @@ fcitx5-table-extra
 superwhisper-bin        # the arm64 build under POWERarm; see the README
 
 # The ppc64le platform's own additions (install/omarchy-ppc64le.packages on the
-# ppc64le-platform branch): POWERarm runs aarch64 software, sleeve is its
-# aarch64 environment, bun provides the native ppc64le JS/TS runtime (mise's
-# bun is disabled in platform-ppc64le.toml), and rtkit gives PipeWire realtime
-# scheduling.
+# ppc64le-platform branch): POWERarm runs aarch64 software, fastppcx86 runs
+# 32-bit and 64-bit x86 software and Steam, sleeve manages both backends, bun
+# provides the native ppc64le JS/TS runtime (mise's bun is disabled in
+# platform-ppc64le.toml), and rtkit gives PipeWire realtime scheduling.
 powerarm
+fastppcx86
 sleeve
 bun
 rtkit
