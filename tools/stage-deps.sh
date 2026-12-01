@@ -24,6 +24,7 @@ REPOROOT=/home/jbettcher/Development/omarchy-ppc64le
 PACKAGING=${OMARCHY_PACKAGING:-/home/jbettcher/Development/omarchy-ppc64le-packaging}
 # BQ_REPO lets a side build keep its own package pool; see tools/bq.py.
 REPO=${BQ_REPO:-$REPOROOT/repo}
+. "$here/pool-file.sh"
 BUILDROOT=${BUILDROOT:-/var/tmp/omarchy-bq}
 
 pkg=${1:?usage: stage-deps.sh <package> [recipedir]}
@@ -87,7 +88,7 @@ if [ -n "$_pooldb" ]; then
       /^%PROVIDES%$/{while((getline l)>0 && l!=""){print n"\t"l} next}')
 fi
 
-have_ours() { ls "$REPO"/${1}-[0-9]*.pkg.tar.zst >/dev/null 2>&1; }
+have_ours() { pool_file "$1" >/dev/null; }
 
 for _p in "${javapin[@]}"; do
   if have_ours "$_p" || pacman -Si "$_p" >/dev/null 2>&1; then deps+=("$_p"); fi
@@ -145,7 +146,7 @@ _frontier=("${ours[@]}")
 while [ ${#_frontier[@]} -gt 0 ]; do
   _next=()
   for d in "${_frontier[@]}"; do
-    pkgfile=$(ls -t "$REPO"/${d}-[0-9]*.pkg.tar.zst 2>/dev/null | head -1)
+    pkgfile=$(pool_file "$d")
     [ -n "$pkgfile" ] || continue
     while read -r sub; do
       sub=${sub%%[<>=]*}

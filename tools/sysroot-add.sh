@@ -10,11 +10,12 @@ REPO=${BQ_REPO:-/home/jbettcher/Development/omarchy-ppc64le/repo}
 mkdir -p "$SYSROOT"
 
 here=$(dirname "$(readlink -f "$0")")
+. "$here/pool-file.sh"
 
 rc=0
 staged=()
 for name in "$@"; do
-  f=$(ls -t "$REPO"/${name}-[0-9]*.pkg.tar.zst 2>/dev/null | grep -v -- '-debug-' | head -1)
+  f=$(pool_file "$name")
   if [ -z "$f" ]; then echo "sysroot-add: no built package for $name"; rc=1; continue; fi
   # Staging a newer version over an older one must drop what the older one
   # installed, as pacman would: extracting over it left both behind, so

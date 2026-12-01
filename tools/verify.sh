@@ -8,10 +8,11 @@ WORK=/home/jbettcher/omarchy-work
 REPO=/home/jbettcher/Development/omarchy-ppc64le/repo
 STAGE=$WORK/verify
 SYSROOT=$WORK/sysroot
+. "$(dirname "$(readlink -f "$0")")/pool-file.sh"
 
 pkg=${1:?usage: verify.sh <pkgname> [-- cmd...]}; shift
 mkdir -p "$STAGE"
-f=$(ls -t "$REPO"/${pkg}-[0-9]*.pkg.tar.zst 2>/dev/null | grep -v -- '-debug-' | head -1)
+f=$(pool_file "$pkg")
 [ -n "$f" ] || { echo "verify: no built package for $pkg"; exit 2; }
 tar -I zstd -xf "$f" -C "$STAGE" \
   --exclude=.PKGINFO --exclude=.BUILDINFO --exclude=.MTREE --exclude=.INSTALL 2>/dev/null
