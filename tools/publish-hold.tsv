@@ -3,3 +3,7 @@
 # delete the row to release it.
 dav1d	1.5.5-1.1 carries the unreleased VSX port (12 patches: MC, transforms, grain, CDEF, loop filter, warp, Wiener); held until it is released (first held 2026-11-24)
 dav1d-doc	built with dav1d 1.5.5-1.1; released with it
+fastppcx86	Steam is still being fixed (ld.so.cache), 2026-11-30; released together with sleeve, omarchy and omarchy-settings
+sleeve	held with fastppcx86 until Steam works (2026-11-30)
+omarchy	held with fastppcx86 until Steam works: its Steam installer needs that package (2026-11-30)
+omarchy-settings	held with fastppcx86 until Steam works: its menu goes with that omarchy build (2026-11-30)
