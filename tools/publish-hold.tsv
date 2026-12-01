@@ -3,3 +3,8 @@
 # delete the row to release it.
 dav1d	1.5.5-1.1 carries the unreleased VSX port (12 patches: MC, transforms, grain, CDEF, loop filter, warp, Wiener); held until it is released (first held 2026-11-24)
 dav1d-doc	built with dav1d 1.5.5-1.1; released with it
+fastppcx86	waits for Jordan's go: the Steam container fix and a live Steam test are still open (held 2026-12-01)
+omarchy	4.5.0-16 requires powerarm-apps and goes out with fastppcx86 (held 2026-12-01)
+omarchy-settings	4.5.0-8 goes out with omarchy 4.5.0-16 (held 2026-12-01)
+powerarm-apps	goes out with omarchy 4.5.0-16 (held 2026-12-01)
+powerarm-desktop-libs	20261130-2 (Chrome relaunch fix) goes out with omarchy 4.5.0-16 (held 2026-12-01)
