@@ -20,7 +20,9 @@ import os
 import sys
 import time
 import random
+import shutil
 import argparse
+import tempfile
 import threading
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -270,14 +272,128 @@ def test_slots(broken, tmp):
                    os.path.join(slots[0].layer, "usr")], repr(srcs))
 
 
+# ==========================================================================
+# 6. the private /tmp
+# ==========================================================================
+
+def test_tmp(broken, tmp):
+    print("private /tmp")
+    import subprocess
+    import types
+    # Not the self-test's own directory, which is under /tmp: a build whose
+    # buildroot is there must fall back to TMPDIR (checked below).
+    br = tempfile.mkdtemp(prefix="bq-selftest-", dir="/var/tmp")
+    saved = bq.BUILDROOT
+    bq.BUILDROOT = br
+    args = types.SimpleNamespace(pkgdest=None, sysroot=os.path.join(br, "sysroot"),
+                                 ccache_dir=None)
+    old = {k: os.environ.get(k) for k in ("TMPDIR", "TMP")}
+    os.environ["TMPDIR"] = os.environ["TMP"] = os.path.join(br, "tmp")
+    try:
+        d1, d2 = bq.new_private_tmp("a", args), bq.new_private_tmp("a", args)
+        check("each build gets its own directory", d1 and d2 and d1 != d2,
+              "%r %r" % (d1, d2))
+        check("it is on the buildroot's disk, not in /tmp",
+              bool(d1) and d1.startswith(br + "/"), repr(d1))
+        os.makedirs(args.sysroot, exist_ok=True)
+        pre = bq.bwrap_prefix(args.sysroot, None if broken else d1)
+        env = bq.build_env(args.sysroot, True, True)
+        check("no variable names the host's path",
+              not [k for k in ("TMPDIR", "TMP", "TEMP", "TEMPDIR") if k in env])
+        out = subprocess.run(pre + ["sh", "-c",
+                                    "f=$(mktemp) && echo \"$f\" && echo hi > \"$f\""],
+                             capture_output=True, text=True, env=env)
+        name = out.stdout.strip()
+        check("the build sees /tmp", name.startswith("/tmp/"),
+              out.stdout + out.stderr)
+        check("and writes land in its own directory",
+              os.path.isfile(os.path.join(d1, os.path.basename(name or "x"))),
+              out.stderr)
+        if name.startswith("/tmp/") and os.path.isfile(name):
+            os.unlink(name)         # only when --break put it in the host's /tmp
+        check("without one, TMPDIR is still the buildroot's",
+              bq.build_env(args.sysroot, True)["TMPDIR"] == os.path.join(br, "tmp"))
+        bq.BUILDROOT = tmp
+        check("a buildroot under /tmp is not hidden by it",
+              bq.new_private_tmp("a", args) is None)
+    finally:
+        bq.BUILDROOT = saved
+        for k, v in old.items():
+            os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
+        shutil.rmtree(br, ignore_errors=True)
+
+
+# ==========================================================================
+# 7. prune_unowned: leftovers go, everything a package owns stays
+# ==========================================================================
+
+def test_prune(broken, tmp):
+    print("leftover files")
+    root = os.path.join(tmp, "prune")
+    st = os.path.join(root, ".bq-staged")
+    os.makedirs(st)
+
+    def put(rel):
+        p = os.path.join(root, rel)
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        open(p, "w").close()
+
+    def rec(name, *lines):
+        with open(os.path.join(st, name + ".files"), "w") as fh:
+            fh.write("".join(l + "\n" for l in lines))
+        with open(os.path.join(st, name + ".pkg"), "w") as fh:
+            fh.write(name + "-1-1-any.pkg.tar.zst\n")
+
+    unit = "usr/lib/system\\x2dcryptsetup.slice"           # one backslash
+    accent = "usr/share/caf\u00e9"
+    keep = ["usr/bin/a", unit, accent, "usr/lib/liba.so", "usr/share/shared",
+            "var/lib/texmf/fmt", "usr/bin/gcc-4.1"]
+    gone = ["usr/include/old/ctype.h", "usr/include/old/deep/er/x.h",
+            "opt/old/file", "etc/old.conf", "usr/share/was-c", "usr/share/emptied/x"]
+    for f in keep + gone:
+        put(f)
+    os.symlink("lib", os.path.join(root, "usr/lib64"))
+    os.symlink("nowhere", os.path.join(root, "usr/lib/dangling.so"))
+    os.makedirs(os.path.join(root, "usr/share/empty-owned"))
+    put("usr/share/empty-owned/leftover")
+    rec("a", "usr/", "usr/bin/", "usr/bin/a", "usr/lib64", "usr/share/empty-owned/",
+        unit.replace("\\", "\\\\"), "usr/share/caf\\303\\251",
+        "usr/share/shared", "usr/lib64/liba.so")
+    rec("gcc-4.1", "usr/bin/gcc-4.1")
+    rec("c", "usr/share/was-c", "usr/share/shared")       # left the pool
+    names = {"a", "gcc-4.1"} | ({"c"} if broken else set())
+    files, recs = bq.prune_unowned(root, names)
+
+    def there(rel):
+        return os.path.lexists(os.path.join(root, rel))
+
+    check("leftovers are removed", not [f for f in gone if there(f)],
+          repr([f for f in gone if there(f)]))
+    check("a dangling leftover link is removed", not there("usr/lib/dangling.so"))
+    check("every owned file stays, escaped names and links included",
+          not [f for f in keep + ["usr/lib64"] if not there(f)],
+          repr([f for f in keep + ["usr/lib64"] if not there(f)]))
+    check("emptied directories go, nested ones too",
+          not there("usr/include/old") and not there("usr/share/emptied"))
+    check("a directory a package lists stays", there("usr/share/empty-owned")
+          and not there("usr/share/empty-owned/leftover"))
+    check("records of packages that left the pool go",
+          recs == 1 and not os.path.exists(os.path.join(st, "c.files"))
+          and os.path.exists(os.path.join(st, "gcc-4.1.files")),
+          "%d %r" % (recs, sorted(os.listdir(st))))
+    check("a second run finds nothing", bq.prune_unowned(root, names) == (0, 0))
+    check("no records means nothing is touched",
+          bq.prune_unowned(os.path.join(tmp, "nothing"), {"a"}) == (0, 0))
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--break", dest="brk", default="",
                     help="introduce the fault a check exists to catch, and "
-                         "confirm the check fails: ordering|budget|affinity")
+                         "confirm the check fails: ordering|budget|affinity|"
+                         "tmp|prune")
     a = ap.parse_args()
 
-    import tempfile
     tmp = tempfile.mkdtemp(prefix="bq-selftest-")
     bq.BUILDROOT = tmp          # admission control statvfs()es this
     random.seed(1)
@@ -287,6 +403,8 @@ def main():
     test_budget(a.brk == "budget", tmp)
     test_affinity(a.brk == "affinity", tmp)
     test_slots(a.brk == "slots", tmp)
+    test_tmp(a.brk == "tmp", tmp)
+    test_prune(a.brk == "prune", tmp)
 
     print()
     if FAILURES:

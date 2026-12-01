@@ -1319,7 +1319,37 @@ def write_makepkg_conf(path, pkgdest, srcdest, logdest, make_jobs=None,
                 % (make_jobs, make_jobs, make_jobs, make_jobs))
 
 
-def bwrap_prefix(sysroot):
+def new_private_tmp(pkgbase, args):
+    """A fresh directory a build will see as /tmp, or None.
+
+    Build scratch must stay off the host's /tmp, a RAM-backed tmpfs shared with
+    the desktop. Pointing TMPDIR at the buildroot did that, but configure
+    scripts record TMPDIR: dbus 1.16 shipped session.conf with
+    <listen>unix:tmpdir=/var/tmp/omarchy-bq/tmp</listen>, and ctags opened its
+    temporary files there. Both worked only on this machine, which has that
+    directory. Arch's chroot has no TMPDIR and a /tmp of its own, so a build
+    gets the same here: no TMPDIR, and this directory, on disk, as /tmp. It is
+    new for every build and not shared, so two builds cannot collide in it.
+
+    None when /tmp is where something the build needs lives (a buildroot under
+    /tmp, say), because mounting over it would hide that. Such a build keeps
+    the old TMPDIR.
+    """
+    need = [BUILDROOT, SRCDEST, REPO, TOOLS, PACKAGING,
+            getattr(args, "pkgdest", None), getattr(args, "sysroot", None),
+            getattr(args, "ccache_dir", None), os.path.expanduser("~")]
+    for n in need:
+        if n and any(q == "/tmp" or q.startswith("/tmp/")
+                     for q in (os.path.abspath(n), os.path.realpath(n))):
+            return None
+    top = os.path.join(BUILDROOT, "tmp")
+    os.makedirs(top, exist_ok=True)
+    d = tempfile.mkdtemp(prefix=pkgbase + ".", dir=top)
+    os.chmod(d, 0o1777)         # what programs that check /tmp's mode expect
+    return d
+
+
+def bwrap_prefix(sysroot, tmp=None):
     """Stack a read-only overlay of our staged packages over /usr, unprivileged.
 
     This is how build dependencies appear without root and without touching the
@@ -1349,7 +1379,10 @@ def bwrap_prefix(sysroot):
     layers = [l for l in layers if os.path.isdir(os.path.join(l, "usr"))]
     if not shutil.which("bwrap") or not layers:
         return []
-    cmd = ["bwrap", "--dev-bind", "/", "/", "--overlay-src", "/usr"]
+    cmd = ["bwrap", "--dev-bind", "/", "/"]
+    if tmp:
+        cmd += ["--bind", tmp, "/tmp"]
+    cmd += ["--overlay-src", "/usr"]
     for l in layers:
         cmd += ["--overlay-src", os.path.join(l, "usr")]
     cmd += ["--ro-overlay", "/usr"]
@@ -1382,7 +1415,7 @@ def bwrap_prefix(sysroot):
     return cmd
 
 
-def build_env(sysroot, bwrapped):
+def build_env(sysroot, bwrapped, private_tmp=False):
     e = dict(os.environ)
     e["LANG"] = e["LC_ALL"] = "C.UTF-8"
     # Build in UTC, as Arch's clean chroot does. Builds inherited the host's
@@ -1502,8 +1535,14 @@ def build_env(sysroot, bwrapped):
     # Unset, they all land in /tmp -- a RAM-backed tmpfs here, shared with the
     # desktop -- whatever --buildroot says.  Put them beside the build tree,
     # so --buildroot /var/tmp/... really does move a large build off tmpfs.
-    e["TMPDIR"] = os.path.join(BUILDROOT, "tmp")
-    os.makedirs(e["TMPDIR"], exist_ok=True)
+    # With a private /tmp (new_private_tmp) they are on disk already, and no
+    # variable may name a path: a configure script would record it.
+    if private_tmp:
+        for k in ("TMPDIR", "TMP", "TEMP", "TEMPDIR"):
+            e.pop(k, None)
+    else:
+        e["TMPDIR"] = os.path.join(BUILDROOT, "tmp")
+        os.makedirs(e["TMPDIR"], exist_ok=True)
     e.update(_CCACHE_ENV)
     return e
 
@@ -1905,11 +1944,113 @@ def rehydrate_sysroot(st, order, args):
         print("bq: restage leaves out %s (tools/base-exclude.tsv: staged only "
               "for recipes that ask)" % ", ".join(sorted(excl)))
 
+    # Before the restage, not after: sysroot-add.sh's fixup writes Graphviz's
+    # plugin registry, which no package owns, and puts it back every time.
+    files, recs = prune_unowned(args.sysroot, names)
+    if files or recs:
+        print("bq: removed %d leftover file(s) and %d record(s) of packages no "
+              "longer in the pool from %s" % (files, recs, args.sysroot))
+
     if names:
         sysroot_add(names, args.sysroot)
         staged.update(names)
         st["staged"] = sorted(staged)
         print("bq: restaged %d packages into %s" % (len(names), args.sysroot))
+
+
+def _staged_paths(st_dir):
+    """(files, directories) that the .bq-staged records list.
+
+    bsdtar escapes what its locale cannot print, and a backslash itself, so a
+    record can spell a name differently from the disk: \\\\x2d for the single
+    backslash in system-systemd\\x2dcryptsetup.slice. Such a line counts in
+    both spellings.
+    """
+    files, dirs = set(), set()
+    for f in os.listdir(st_dir):
+        if not f.endswith(".files"):
+            continue
+        with open(os.path.join(st_dir, f), "rb") as fh:
+            lines = fh.read().split(b"\n")
+        for l in lines:
+            if not l:
+                continue
+            out = dirs if l.endswith(b"/") else files
+            l = l.rstrip(b"/")
+            out.add(os.fsdecode(l))
+            if b"\\" in l:
+                out.add(os.fsdecode(re.sub(
+                    rb"\\([0-7]{3}|\\)",
+                    lambda m: b"\\" if m[1] == b"\\"
+                    else bytes([int(m[1], 8) & 255]), l)))
+    return files, dirs
+
+
+def prune_unowned(sysroot, names):
+    """Remove what no staged package owns from a base sysroot's usr, opt and
+    etc. Returns (files removed, stale records removed).
+
+    The base is kept from run to run, and staging only removes what the
+    previous version's record lists. Anything staged before those records
+    existed, or fetched into the base by a serial run, stayed for good, and
+    builds used it: 56 WASI headers from an older wasi-libc++ broke both
+    firefox 161.0-2 builds, and 43,000 such files were left by 2026-12-01
+    (clang 22, swig 4.4.1, Catch2 and range-v3 headers, Python modules).
+
+    Records of packages that have left the pool go first, so their files are
+    unowned unless another package lists them too. var/ is left alone: bwrap
+    does not overlay it, and bq keeps TeX's formats there, which are slow to
+    build. Everything else bq generates itself (Graphviz's registry, TeX's
+    configuration, ls-R, the SGML catalog) it writes again when it is needed.
+    """
+    st_dir = os.path.join(sysroot, ".bq-staged")
+    if not os.path.isdir(st_dir):
+        return 0, 0
+    keep, stale = set(names), set()
+    for f in os.listdir(st_dir):
+        n, ext = os.path.splitext(f)
+        if ext in (".pkg", ".files") and n not in keep:
+            os.unlink(os.path.join(st_dir, f))
+            stale.add(n)
+    owned, owned_dirs = _staged_paths(st_dir)
+    root = os.path.realpath(sysroot)
+    # A package can list a path through a directory that is a symlink here.
+    # The file is then found under the real directory, so own that path too.
+    real = {}
+    for paths in (owned, owned_dirs):
+        for p in list(paths):
+            d, b = os.path.split(p)
+            if d not in real:
+                real[d] = os.path.relpath(
+                    os.path.realpath(os.path.join(root, d)), root)
+            if real[d] != d:
+                paths.add(os.path.normpath(os.path.join(real[d], b)))
+    removed, emptied = 0, set()
+    for top in ("usr", "opt", "etc"):
+        base = os.path.join(root, top)
+        if os.path.islink(base) or not os.path.isdir(base):
+            continue
+        for dp, dn, fn in os.walk(base, topdown=False):
+            rel = os.path.relpath(dp, root)
+            links = [d for d in dn if os.path.islink(os.path.join(dp, d))]
+            gone = 0
+            for x in fn + links:
+                if os.path.join(rel, x) not in owned:
+                    os.unlink(os.path.join(dp, x))
+                    gone += 1
+            removed += gone
+            # Then the directory, if that emptied it. Not one a package lists:
+            # an unchanged package is not extracted again, so it would stay
+            # missing. Nor one marked opaque, since the mark is what hides the
+            # host's files there.
+            if ((gone or dp in emptied) and dp != base
+                    and rel not in owned_dirs and not os.listdir(dp)):
+                try:
+                    os.getxattr(dp, OPAQUE_XATTR)
+                except OSError:
+                    os.rmdir(dp)
+                    emptied.add(os.path.dirname(dp))
+    return removed, len(stale)
 
 
 BASE_EXCLUDE = os.path.join(TOOLS, "base-exclude.tsv")
@@ -2589,6 +2730,21 @@ def fetch_sources(work, conf, pre, env, log, slot, timeout):
 
 
 def build_one(pkgbase, recipe_src, args, st, slot):
+    """_build_one() with a private /tmp made before it and removed after it."""
+    tmp = new_private_tmp(os.path.basename(pkgbase), args)
+    result = {}
+    try:
+        result = _build_one(pkgbase, recipe_src, args, st, slot, tmp)
+        return result
+    finally:
+        # Not after a timeout: what makepkg started can still be running and
+        # writing there (see the rc 124 note below). --keep keeps it too.
+        if tmp and not args.keep and result.get("class") != "timeout":
+            make_traversable(tmp)
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
+def _build_one(pkgbase, recipe_src, args, st, slot, tmp):
     work = os.path.join(BUILDROOT, "build", pkgbase)
     logdir = os.path.join(BUILDROOT, "logs")
     os.makedirs(logdir, exist_ok=True)
@@ -2640,8 +2796,8 @@ def build_one(pkgbase, recipe_src, args, st, slot):
 
     sysroot = slot.layer            # where new deps get staged
     layers = slot.layers            # what the build actually sees
-    pre = bwrap_prefix(layers)
-    env = build_env(layers, bool(pre))
+    pre = bwrap_prefix(layers, tmp)
+    env = build_env(layers, bool(pre), bool(pre and tmp))
 
     # Already built by an earlier run?  Plain makepkg fails with "A package has
     # already been built" and -f would rebuild it; at queue scale neither is
@@ -2702,8 +2858,8 @@ def build_one(pkgbase, recipe_src, args, st, slot):
     # -I/-L fallback instead. That is why perl leaked a sysroot RUNPATH as a lone
     # [1/1] and yt-dlp could not see its staged python modules as [1/2] while
     # zbar got further as [2/2].
-    pre = bwrap_prefix(layers)
-    env = build_env(layers, bool(pre))
+    pre = bwrap_prefix(layers, tmp)
+    env = build_env(layers, bool(pre), bool(pre and tmp))
     # TeX's per-user trees, private to this build. Unset, they default to
     # ~/.texlive, and a build that finds pdflatex -- the host's TeX shows
     # through the /usr overlay even for recipes that never ask for TeX, so
