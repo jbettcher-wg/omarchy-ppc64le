@@ -21,6 +21,7 @@ import sys
 import time
 import random
 import shutil
+import tarfile
 import argparse
 import tempfile
 import threading
@@ -386,12 +387,133 @@ def test_prune(broken, tmp):
           bq.prune_unowned(os.path.join(tmp, "nothing"), {"a"}) == (0, 0))
 
 
+# ==========================================================================
+# 8. clean roots: the database pacman reads, and the pool it must not touch
+# ==========================================================================
+
+def test_cleanroot(broken, tmp):
+    print("clean roots")
+    import subprocess
+    import cleanroot
+    pool = os.path.join(tmp, "pool")
+    os.makedirs(pool)
+
+    def pkg(name, ver, date="1", extra=""):
+        d = tempfile.mkdtemp(dir=tmp)
+        with open(os.path.join(d, ".PKGINFO"), "w") as fh:
+            fh.write("pkgname = %s\npkgbase = %s\npkgver = %s\npkgdesc = t\n"
+                     "builddate = %s\nsize = 1\narch = any\n%s"
+                     % (name, name, ver, date, extra))
+        f = os.path.join(pool, "%s-%s-any.pkg.tar.zst" % (name, ver))
+        subprocess.run(["bsdtar", "--zstd", "-cf", f, "-C", d, ".PKGINFO"],
+                       check=True)
+        return f
+
+    pkg("foo", "1.9-1")
+    new = pkg("foo", "1.10-1", extra="depend = bar>=2\nprovides = libfoo.so=1-64\n")
+    pkg("foo-4", "1:51.0-1")        # the sibling a NAME-[0-9]* glob would take
+    pkg("bar", "2-1")
+    cr = cleanroot.CleanRoots(os.path.join(tmp, "cr"), [("bq-test", pool)])
+    cr._write_conf()
+    cr.refresh()
+    db = os.path.join(tmp, "dbpath")
+    os.makedirs(os.path.join(db, "sync"))
+    os.makedirs(os.path.join(db, "local"))
+    shutil.copy(os.path.join(cr.sync, "bq-test.db"), os.path.join(db, "sync"))
+    for n, _ in cleanroot.ARCHPOWER:    # empty: pacman wants every database
+        tarfile.open(os.path.join(db, "sync", n + ".db"), "w").close()
+
+    def pacman(*a):
+        return subprocess.run(["pacman", "--config", cr.conf, "--root", tmp,
+                               "--dbpath", db] + list(a), capture_output=True,
+                              text=True, env={**os.environ, "LC_ALL": "C"}).stdout
+
+    have = sorted(pacman("-Sl", "bq-test").split("\n"))[1:]
+    check("pacman reads the database and gets the newest of each name",
+          have == ["bq-test bar 2-1", "bq-test foo 1.10-1",
+                   "bq-test foo-4 1:51.0-1"], repr(have))
+    need = sorted(pacman("-Sp", "--print-format", "%n", "libfoo.so").split())
+    check("it resolves provides and versioned depends", need == ["bar", "foo"],
+          repr(need))
+    farm = cr._farm("bq-test")
+    if broken:                      # give pacman the pool itself as its cache
+        farm = pool
+    links = [f for f in os.listdir(farm) if f.startswith("foo-1.10")]
+    os.unlink(os.path.join(farm, links[0]))   # what --noconfirm does on a bad sum
+    check("deleting a cached package leaves the pool's file alone",
+          os.path.exists(new))
+    if not broken:
+        cr.refresh()
+        check("the link comes back", os.path.exists(os.path.join(farm, links[0])))
+        check("the pool is never a cache directory",
+              ("CacheDir = %s/" % pool) not in open(cr.conf).read())
+
+        # The same version rebuilt: pacman alone would keep the old copy.
+        d = os.path.join(tmp, "root/var/lib/pacman/local/foo-1.10-1")
+        os.makedirs(d)
+        with open(os.path.join(d, "desc"), "w") as fh:
+            fh.write("%NAME%\nfoo\n\n%VERSION%\n1.10-1\n\n%BUILDDATE%\n1\n")
+        root = os.path.join(tmp, "root")
+        check("an unchanged package is not reinstalled", cr._rebuilt(root) == [])
+        pkg("foo", "1.10-1", date="2")
+        cr.refresh()
+        check("a same-version rebuild is reinstalled", cr._rebuilt(root) == ["foo"])
+        try:
+            cr._remove(os.path.join(tmp, "elsewhere"))
+            refused = False
+        except cleanroot.Error:
+            refused = True
+        check("only its own roots can be removed", refused)
+
+    omarchy = os.path.join(tmp, "om")
+    check("the POWER9 lane also sees the baseline pool",
+          [n for n, _ in cleanroot.lane_pools(os.path.join(omarchy, "repo"),
+                                              omarchy)]
+          == ["bq-power9", "bq-baseline"])
+    check("the baseline lane does not see the POWER9 pool",
+          [p for _, p in cleanroot.lane_pools(
+              os.path.join(omarchy, "repo-ppc64le"), omarchy)]
+          == [os.path.join(omarchy, "repo-ppc64le")])
+    env = cleanroot.Root.env({"LD_PRELOAD": "x", "DISPLAY": ":0", "PATH": "/x",
+                              "JAVA_HOME": "/j", "_power8": "1", "HOME": "/h"})
+    check("the host's session and tools stay out, recipe switches stay in",
+          not {"LD_PRELOAD", "DISPLAY", "JAVA_HOME"} & set(env)
+          and env["PATH"].split(":")[-1] == "/usr/bin"
+          and env["_power8"] == "1" and env["HOME"] == "/h", repr(env))
+
+
+def test_makepkg_conf(broken, tmp):
+    print("compiler flags in a clean root")
+    d = os.path.join(tmp, "etc")
+    os.makedirs(os.path.join(d, "makepkg.conf.d"))
+    with open(os.path.join(d, "makepkg.conf"), "w") as fh:
+        fh.write('CFLAGS="-mcpu=power9"\n')
+    with open(os.path.join(d, "makepkg.conf.d", "rust.conf"), "w") as fh:
+        fh.write('RUSTFLAGS="-C target-cpu=pwr9"\n')
+    saved, sroot = bq.SYSTEM_MAKEPKG_CONF, bq.BUILDROOT
+    bq.SYSTEM_MAKEPKG_CONF = os.path.join(d, "makepkg.conf")
+    bq.BUILDROOT = os.path.join(tmp, "br")
+    try:
+        if not broken:
+            bq.visible_makepkg_conf()
+        conf = bq.SYSTEM_MAKEPKG_CONF
+        check("the settings move to where a clean root can read them",
+              conf.startswith(bq.BUILDROOT + "/"), conf)
+        check("the drop-ins move too",
+              os.path.isfile(conf + ".d/rust.conf")
+              and conf != os.path.join(d, "makepkg.conf"))
+        with open(conf) as fh:
+            check("and the flags are the same", "-mcpu=power9" in fh.read())
+    finally:
+        bq.SYSTEM_MAKEPKG_CONF, bq.BUILDROOT = saved, sroot
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--break", dest="brk", default="",
                     help="introduce the fault a check exists to catch, and "
                          "confirm the check fails: ordering|budget|affinity|"
-                         "tmp|prune")
+                         "tmp|prune|cleanroot|makepkgconf")
     a = ap.parse_args()
 
     tmp = tempfile.mkdtemp(prefix="bq-selftest-")
@@ -405,6 +527,8 @@ def main():
     test_slots(a.brk == "slots", tmp)
     test_tmp(a.brk == "tmp", tmp)
     test_prune(a.brk == "prune", tmp)
+    test_cleanroot(a.brk == "cleanroot", tmp)
+    test_makepkg_conf(a.brk == "makepkgconf", tmp)
 
     print()
     if FAILURES:

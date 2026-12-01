@@ -1613,6 +1613,8 @@ class Slot:
         self.cpus = None                      # list[int] or None; set per job
         self.make_jobs = 0                    # set per job
         self.staged = set()                   # for preflight_deps, per layer
+        self.clean = None                     # cleanroot.CleanRoots, or None
+        self.root = None                      # this build's clean root
         if args.jobs > 1:
             self.layer = "%s.slot%d" % (base, idx)
             # Start every run with an empty private layer. The base was
@@ -2188,7 +2190,7 @@ def blocking_absent(recipedir, unstaged):
     for line in out.splitlines():
         kind, _, dep = line.partition("\t")
         if kind in ("DEP", "MAKEDEP", "CHECKDEP"):
-            kinds.setdefault(re.split(r"[<>=]", dep, 1)[0], set()).add(kind)
+            kinds.setdefault(re.split(r"[<>=]", dep, maxsplit=1)[0], set()).add(kind)
     ok = set()
     try:
         with open(ABSENT_OK) as fh:
@@ -2739,9 +2741,58 @@ def build_one(pkgbase, recipe_src, args, st, slot):
     finally:
         # Not after a timeout: what makepkg started can still be running and
         # writing there (see the rc 124 note below). --keep keeps it too.
-        if tmp and not args.keep and result.get("class") != "timeout":
+        # The clean root follows the same rule.
+        done = not args.keep and result.get("class") != "timeout"
+        if tmp and done:
             make_traversable(tmp)
             shutil.rmtree(tmp, ignore_errors=True)
+        if slot.root and done:
+            slot.root.remove()
+        slot.root = None
+
+
+def recipe_deps(recipedir):
+    """(deps, optional) for a clean root: every depends, makedepends and
+    checkdepends entry with its version constraint, and the names the build may
+    go without. Those are the ones blocking_absent() exempts: checkdepends
+    only, and tools/absent-ok.tsv."""
+    out = subprocess.run([os.path.join(TOOLS, "extract-deps.sh"),
+                          os.path.join(recipedir, "PKGBUILD")],
+                         capture_output=True, text=True, timeout=120).stdout
+    deps, kinds = [], {}
+    for line in out.splitlines():
+        kind, _, dep = line.partition("\t")
+        if kind in ("DEP", "MAKEDEP", "CHECKDEP") and dep:
+            deps.append(dep)
+            kinds.setdefault(re.split(r"[<>=]", dep, maxsplit=1)[0],
+                             set()).add(kind)
+    names = list(kinds)
+    return deps, set(names) - set(blocking_absent(recipedir, names))
+
+
+def visible_makepkg_conf():
+    """Copy the system makepkg.conf and its drop-ins to where a clean root can
+    read them, and use the copy from now on.
+
+    A clean root has its own /etc. The POWER9 lane's flags (-mcpu=power9,
+    rust.conf's target-cpu) are in this machine's /etc, so sourcing
+    /etc/makepkg.conf in the root would silently build generic packages.
+    """
+    global SYSTEM_MAKEPKG_CONF
+    src = os.path.realpath(SYSTEM_MAKEPKG_CONF)
+    if src.startswith(("/home/", "/mnt/", "/var/tmp/")):
+        return
+    d = os.path.join(BUILDROOT, "cleanroot", "system-makepkg")
+    shutil.rmtree(d, ignore_errors=True)
+    os.makedirs(os.path.join(d, "makepkg.conf.d"))
+    dst = os.path.join(d, "makepkg.conf")
+    shutil.copyfile(src, dst)
+    if os.path.isdir(src + ".d"):
+        for f in os.listdir(src + ".d"):
+            if f.endswith(".conf"):
+                shutil.copyfile(os.path.join(src + ".d", f),
+                                os.path.join(dst + ".d", f))
+    SYSTEM_MAKEPKG_CONF = dst
 
 
 def _build_one(pkgbase, recipe_src, args, st, slot, tmp):
@@ -2784,7 +2835,7 @@ def _build_one(pkgbase, recipe_src, args, st, slot, tmp):
     # Per slot, not run-wide: with -j each slot has its own sysroot layer, so
     # "already staged" is only true of the layer this package will build against.
     # A run-wide set would suppress a genuine missing-dep under --strict-deps.
-    missing = preflight_deps(work, slot.staged)
+    missing = [] if slot.clean else preflight_deps(work, slot.staged)
     if missing and args.strict_deps:
         return {"status": "failed", "class": "missing-dep",
                 "detail": "not installed: " + " ".join(missing),
@@ -2817,7 +2868,7 @@ def _build_one(pkgbase, recipe_src, args, st, slot, tmp):
         if _want and all(os.path.isfile(f) for f in _want):
             _ri = read_recipe(work)
             _names = list(_ri["pkgname"])
-            if _names:
+            if _names and not slot.clean:
                 sysroot_add(_names, sysroot, layers[:-1])
                 slot.staged.update(_names)
                 slot.staged.update(_ri["provides"])
@@ -2835,8 +2886,32 @@ def _build_one(pkgbase, recipe_src, args, st, slot, tmp):
     # stage-deps.sh at all: preflight_deps() only *reported* what was missing,
     # so bluez went in without `ell libical` and bolt without `asciidoc` even
     # though all three are packaged in Arch POWER.
-    unstaged = stage_deps(pkgbase, work, sysroot, log, layers[:-1])
-    blocking = blocking_absent(work, unstaged)
+    #
+    # With --clean-root pacman installs them into a root made for this build
+    # instead, and runs their install scripts and hooks; see cleanroot.py.
+    if slot.clean:
+        import cleanroot
+        deps, optional = recipe_deps(work)
+        t0 = time.time()
+        try:
+            slot.root, unstaged = slot.clean.make(pkgbase, deps, log, optional)
+        except cleanroot.Error as e:
+            with open(log, "a") as fh:
+                fh.write("\nbq: refused before building: %s\n" % e)
+            make_traversable(work)
+            shutil.rmtree(work, ignore_errors=True)
+            return {"status": "failed", "class": "missing-dep",
+                    "detail": str(e), "unstaged_deps": e.missing,
+                    "fix": "Build what is missing, or resolve the conflict "
+                           "pacman reports in the log, then --retry-failed."}
+        with open(log, "a") as fh:
+            q = slot.root.installed()
+            fh.write("\n--- clean root: %d packages, %.0f s ---\n%s\n"
+                     % (len(q), time.time() - t0, "\n".join(q)))
+        blocking = []
+    else:
+        unstaged = stage_deps(pkgbase, work, sysroot, log, layers[:-1])
+        blocking = blocking_absent(work, unstaged)
     if blocking:
         with open(log, "a") as fh:
             fh.write("\nbq: refused before building: cannot supply %s. Build "
@@ -2858,8 +2933,12 @@ def _build_one(pkgbase, recipe_src, args, st, slot, tmp):
     # -I/-L fallback instead. That is why perl leaked a sysroot RUNPATH as a lone
     # [1/1] and yt-dlp could not see its staged python modules as [1/2] while
     # zbar got further as [2/2].
-    pre = bwrap_prefix(layers, tmp)
-    env = build_env(layers, bool(pre), bool(pre and tmp))
+    if slot.root:
+        pre = slot.root.prefix(tmp)
+        env = slot.root.env(build_env(layers, True, bool(tmp)))
+    else:
+        pre = bwrap_prefix(layers, tmp)
+        env = build_env(layers, bool(pre), bool(pre and tmp))
     # TeX's per-user trees, private to this build. Unset, they default to
     # ~/.texlive, and a build that finds pdflatex -- the host's TeX shows
     # through the /usr overlay even for recipes that never ask for TeX, so
@@ -2893,26 +2972,35 @@ def _build_one(pkgbase, recipe_src, args, st, slot, tmp):
                 os.symlink(os.path.join(_real_cfg, _n), os.path.join(_cfg, _n))
     env["XDG_CONFIG_HOME"] = _cfg
 
-    # What texlive's pacman hooks would have done to the staged TeX; see
-    # texlive_hooks(). Only for recipes that ask for TeX.
-    if wants_tex(info):
-        _texvar = texlive_hooks(layers, pre, env, slot.wrap, log)
-        if _texvar:
-            env["TEXMFSYSVAR"] = _texvar
+    # The next three stand in for install hooks. A clean root ran the real ones.
+    if not slot.root:
+        # What texlive's pacman hooks would have done to the staged TeX; see
+        # texlive_hooks(). Only for recipes that ask for TeX.
+        if wants_tex(info):
+            _texvar = texlive_hooks(layers, pre, env, slot.wrap, log)
+            if _texvar:
+                env["TEXMFSYSVAR"] = _texvar
 
-    # What the JDKs' install hook would have done; see java_default().
-    java_default(layers, work, log)
+        # What the JDKs' install hook would have done; see java_default().
+        java_default(layers, work, log)
 
-    # What sgml-common's install-catalog would have done; see sgml_catalog().
-    sgml_catalog(layers, log)
+        # What sgml-common's install-catalog would have done; see
+        # sgml_catalog().
+        sgml_catalog(layers, log)
 
-    fetch_sources(work, conf, pre, env, log, slot, args.timeout)
+    if slot.root:
+        # Outside the root, as Arch's makechrootpkg does: the root need not
+        # have git, and the user's git settings (url rewrites) apply.
+        fetch_sources(work, conf, [], build_env(layers, True), log, slot,
+                      args.timeout)
+    else:
+        fetch_sources(work, conf, pre, env, log, slot, args.timeout)
 
     # taskset outermost: it must be inherited by bwrap and by everything under
     # it.  An affinity set inside the sandbox would not apply to bwrap's own
     # setup, and setting it per-makepkg would miss the guards below.
-    cmd = slot.wrap(pre + ["makepkg", "--config", conf, "-d", "--noconfirm",
-                           "--needed", "--nocheck", "--log", "--skippgpcheck"])
+    cmd = ["makepkg", "--config", conf, "-d", "--noconfirm",
+           "--needed", "--nocheck", "--log", "--skippgpcheck"]
     # -f also when we deliberately bypassed the reuse short-circuit above: the
     # package file is still sitting in PKGDEST (an older good build, or one a
     # guard rejected), and without -f makepkg refuses with "A package has
@@ -2920,6 +3008,7 @@ def _build_one(pkgbase, recipe_src, args, st, slot, tmp):
     # without this turned 28 retries into that error in one pass.
     if args.force or _prev_status == "failed":
         cmd.append("-f")
+    cmd = slot.wrap(pre + (slot.root.command(cmd) if slot.root else cmd))
 
     t0 = time.time()
     with open(log, "a") as fh:
@@ -3031,7 +3120,8 @@ def _build_one(pkgbase, recipe_src, args, st, slot, tmp):
         # against it, and fold it into the repo db.
         rinfo = read_recipe(work)
         names = list(rinfo["pkgname"])
-        if names:
+        # A clean root finds the new package by itself: make() rereads the pool.
+        if names and not slot.clean:
             sysroot_add(names, sysroot, layers[:-1])
             slot.staged.update(names)
             slot.staged.update(rinfo["provides"])
@@ -3297,12 +3387,32 @@ def cmd_build(args):
              % (args.ccache_dir, args.ccache_size,
                 disk_free_gib(args.ccache_dir)))
     os.makedirs(args.sysroot, exist_ok=True)
-    # Before any job starts.  With -j this is what freezes the shared base
-    # sysroot layer: nothing writes to it again for the rest of the run.
-    rehydrate_sysroot(st, order, args)
-    save_state(st)
+    clean = None
+    if args.clean_root:
+        import cleanroot
+        visible_makepkg_conf()
+        clean = cleanroot.CleanRoots(
+            BUILDROOT, cleanroot.lane_pools(REPO, OMARCHY))
+        clog = os.path.join(BUILDROOT, "logs", "cleanroot.log")
+        os.makedirs(os.path.dirname(clog), exist_ok=True)
+        open(clog, "w").close()
+        t0 = time.time()
+        try:
+            clean.prepare(clog)
+        except cleanroot.Error as e:
+            print("bq: %s" % e, file=sys.stderr)
+            return 2
+        emit("bq: clean roots: base ready in %.0f s (%s)"
+             % (time.time() - t0, ", ".join(n for n, _ in clean.pools)))
+    else:
+        # Before any job starts.  With -j this is what freezes the shared base
+        # sysroot layer: nothing writes to it again for the rest of the run.
+        rehydrate_sysroot(st, order, args)
+        save_state(st)
 
     slots = make_slots(args, args.sysroot)
+    for _s in slots:
+        _s.clean = clean
     # Every slot sees the base layer, so whatever rehydrate_sysroot just put
     # there is staged as far as each of them is concerned.  Without this seed a
     # --strict-deps run at -j would fail the first package in each slot for
@@ -3658,6 +3768,14 @@ def main():
                         "so this does not depend on the system one -- and the "
                         "system one should stay unset, or every hand-run makepkg "
                         "and every yay AUR build lands in the repo too.")
+    p.add_argument("--clean-root", dest="clean_root", action="store_true",
+                   default=os.environ.get("BQ_CLEAN_ROOT") == "1",
+                   help="build each package in a root pacman installed for it, "
+                        "with base-devel and its own dependencies and nothing "
+                        "of this machine's /usr, like Arch's chroots; see "
+                        "tools/cleanroot.py (default: $BQ_CLEAN_ROOT=1)")
+    p.add_argument("--shared-sysroot", dest="clean_root", action="store_false",
+                   help="stack the pool over this machine's /usr instead")
     p.add_argument("--full-bootstrap", action="store_true")
     p.add_argument("--repo-db", default="bq-staging.db.tar.zst",
                    help="repo database to add into; empty to skip repo-add. "

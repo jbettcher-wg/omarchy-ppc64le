@@ -21,8 +21,11 @@ here for two independent reasons:
   `mkarchroot` would need to bootstrap a chroot as root anyway.
 
 So the unprivileged `bwrap --overlay-src … --ro-overlay /usr` technique already
-proven in `tools/build.sh` is what the queue uses. It was checked first, not
-assumed.
+proven in `tools/build.sh` is what the queue uses by default. It was checked
+first, not assumed.
+
+`--clean-root` does what devtools does, without needing root; see
+[Clean roots](#clean-roots).
 
 ## Order
 
@@ -264,9 +267,94 @@ buildroot:
   also holds the desktop session's sockets. zig 0.16's bootstrap compiles a
   generated 222 MiB `zig2.c`; ccache's preprocessed copy reached 48 GiB there,
   filled the tmpfs, and left `cc1` spinning with no I/O for twenty minutes.
-- `TMPDIR=<buildroot>/tmp`. GCC's LTO partitions, `go build` work
-  directories, rustc and every `mktemp` in a recipe otherwise land in `/tmp`,
-  RAM-backed here, whatever `--buildroot` says.
+- A private `/tmp`. Each build gets a new directory, `<buildroot>/tmp/<pkg>.*`,
+  mounted as `/tmp`. GCC's LTO partitions, `go build` work directories, rustc
+  and every `mktemp` in a recipe otherwise land in the host's `/tmp`, which is
+  RAM-backed here. It is removed after the build, except after a timeout or
+  with `--keep`.
+
+`TMPDIR` used to point at the buildroot instead. Configure scripts recorded it:
+dbus shipped `/var/tmp/omarchy-bq/tmp` as its session socket directory, and
+ctags opened its temporary files there. Both worked only on this machine,
+which has that directory. A build now has no `TMPDIR`, as in Arch's chroot.
+The exception is a buildroot under `/tmp`, which a private `/tmp` would hide.
+
+### Leftovers in the base sysroot
+
+The base sysroot is kept from run to run, and staging removes only what the
+previous version's record lists. Files staged before those records existed, or
+fetched by a serial run, stayed for good. By 2026-12-01 the POWER9 lane had
+42,913 of them and the baseline lane 23,684. Old WASI headers among them broke
+both firefox 161.0-2 builds.
+
+`prune_unowned()` removes what no staged package owns from the base's `usr`,
+`opt` and `etc` before each restage. It first drops the records of packages
+that have left the pool. `var/` is left alone, because TeX's formats are there.
+
+### Clean roots
+
+`bq build --clean-root` (or `BQ_CLEAN_ROOT=1`) builds each package in a root
+that pacman installed for it. It holds base-devel, ccache, the recipe's
+depends, makedepends and checkdepends, and whatever those need. pacman runs
+their install scripts and hooks, so the stand-ins for TeX, Java and SGML are
+not used. Nothing of the host's `/usr`, `/etc` or `/opt` is visible. The
+default is still the shared sysroot, and `--shared-sysroot` selects it.
+
+The shared sysroot shows a build almost the whole pool *and* everything
+installed on this machine. xorg-server linked libbsd and libmd, and ghostscript
+linked Tesseract and Leptonica. Arch's builds have none of these. All four are
+installed here, so limiting the pool packages would not have helped. It also
+hides missing dependencies: fuse3 3.18.2 links libnuma and liburing without
+depending on them, and gvfs only failed to build in a clean root.
+
+How it works (`tools/cleanroot.py`):
+
+- `<buildroot>/cleanroot/base` is a btrfs subvolume with base-devel and ccache.
+  pacman installs it in a user namespace, as `pacstrap -N` does, and updates it
+  at the start of each run. That needs `/etc/subuid` and `/etc/subgid` ranges
+  for the user, and a buildroot on btrfs.
+- Each build gets a snapshot of it with its dependencies installed. The
+  snapshot is deleted afterwards, except after a timeout or with `--keep`.
+- pacman installs from the lane's pool, then for the POWER9 lane the baseline
+  pool, then Arch POWER. The pools' databases are made from the package files.
+  Unpublished packages are included, even held ones, and a package built
+  earlier in the run is there for the next one. A same-version rebuild is
+  installed again. So the POWER9 lane can use a new package that only the
+  baseline pool has.
+- **pacman must never get a pool as a cache directory.** With `--noconfirm` it
+  deletes a cached package whose checksum is wrong. It gets a directory of
+  symlinks instead, the pools are read-only while it runs, and the databases
+  made here hold no checksums.
+- Arch POWER's packages are checked against the sha256 in its database, which
+  comes over https. Their signatures are not checked, the same as
+  `sysroot-fetch.sh`.
+- The compiler flags come from outside the root. The POWER9 lane's are in this
+  machine's `/etc/makepkg.conf`, so bq copies that file and its drop-ins into
+  the buildroot and sources the copy. Without that, packages would silently
+  build without POWER9 code.
+- Sources are fetched outside the root, as `makechrootpkg` does.
+- `/home`, `/mnt` and `/var/tmp` are still the host's. The recipes, sources,
+  build tree and compiler cache live there. `HOME` is still the user's, but
+  `PATH` and the rest of the environment are cleaned.
+
+Checked on 2026-12-01 with 20 builds of 16 recipes, over both lanes. 18 of them
+worked the first time:
+
+| check | result |
+|---|---|
+| files, against Arch's lists | same for every package at Arch's version, except processor-specific names in smbclient and util-linux. The shared-sysroot leancrypto, libxi and tesseract had 1,087, 74 and 18 extra files |
+| ghostscript and xorg-server, from the recipes before their workarounds | no extra libraries; the X servers use nettle, as Arch's do |
+| installed packages a build could see | 157 to 382, against 1,400 or more |
+| POWER9-only instructions in kirigami and papers | the same counts as the shared-sysroot builds |
+| time to make a root | 4 to 24 s |
+
+The other two: networkmanager failed on a stalled download and built after
+downloads were retried, and gvfs is the fuse3 bug above. Not tried yet: Java,
+OCaml, Haskell, ROCm, the kernels, recipes that run emulated programs, and
+Chromium- or Firefox-sized builds. A library update that other packages have
+to be rebuilt for can also behave differently. A clean root has only the new
+library, so a build tool still linked to the old one fails until it has been
+rebuilt. Build those in dependency order.
 
 ### Version-locked component sets
 
