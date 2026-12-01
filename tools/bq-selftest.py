@@ -324,6 +324,40 @@ def test_tmp(broken, tmp):
         shutil.rmtree(br, ignore_errors=True)
 
 
+def test_locale(broken, tmp):
+    """ccache hashes LC_CTYPE and LC_MESSAGES even when LC_ALL is set, so a
+    build's locale variables must not depend on how bq was started."""
+    print("locale")
+    names = ("LANG", "LANGUAGE", "LC_ALL", "LC_CTYPE", "LC_MESSAGES", "LC_TIME")
+    old = {k: os.environ.get(k) for k in names}
+
+    def locale_of(**caller):
+        for k in names:
+            os.environ.pop(k, None)
+        os.environ.update(caller)
+        e = bq.build_env(os.path.join(tmp, "sysroot"), True)
+        if broken:              # what build_env() used to do
+            e.update({k: v for k, v in caller.items()
+                      if k not in ("LANG", "LC_ALL")})
+        return {k: v for k, v in e.items()
+                if k.startswith(("LANG", "LC_"))}
+
+    try:
+        desktop = locale_of(LANG="en_US.UTF-8")
+        coerced = locale_of(LC_CTYPE="C.UTF-8")        # Python, PEP 538
+        mixed = locale_of(LANG="de_DE.UTF-8", LANGUAGE="de", LC_TIME="de_DE.UTF-8",
+                          LC_MESSAGES="de_DE.UTF-8")
+        check("a build started without a locale gets the same one",
+              desktop == coerced, "%r %r" % (desktop, coerced))
+        check("and so does one with other locale variables set",
+              desktop == mixed, "%r %r" % (desktop, mixed))
+        check("which is C.UTF-8 and nothing else",
+              desktop == {"LANG": "C.UTF-8", "LC_ALL": "C.UTF-8"}, repr(desktop))
+    finally:
+        for k, v in old.items():
+            os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
+
+
 # ==========================================================================
 # 7. prune_unowned: leftovers go, everything a package owns stays
 # ==========================================================================
@@ -513,7 +547,7 @@ def main():
     ap.add_argument("--break", dest="brk", default="",
                     help="introduce the fault a check exists to catch, and "
                          "confirm the check fails: ordering|budget|affinity|"
-                         "tmp|prune|cleanroot|makepkgconf")
+                         "tmp|locale|prune|cleanroot|makepkgconf")
     a = ap.parse_args()
 
     tmp = tempfile.mkdtemp(prefix="bq-selftest-")
@@ -526,6 +560,7 @@ def main():
     test_affinity(a.brk == "affinity", tmp)
     test_slots(a.brk == "slots", tmp)
     test_tmp(a.brk == "tmp", tmp)
+    test_locale(a.brk == "locale", tmp)
     test_prune(a.brk == "prune", tmp)
     test_cleanroot(a.brk == "cleanroot", tmp)
     test_makepkg_conf(a.brk == "makepkgconf", tmp)

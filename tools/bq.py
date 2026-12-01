@@ -1418,6 +1418,14 @@ def bwrap_prefix(sysroot, tmp=None):
 def build_env(sysroot, bwrapped, private_tmp=False):
     e = dict(os.environ)
     e["LANG"] = e["LC_ALL"] = "C.UTF-8"
+    # LC_ALL overrides the other locale variables, but ccache hashes LC_CTYPE
+    # and LC_MESSAGES even so. Python sets LC_CTYPE=C.UTF-8 in its environment
+    # when it starts without a locale (PEP 538), so a build started that way
+    # shared nothing with one started from the desktop: chromium 158-2 got 61
+    # hits out of 46204, hours after 158-1 had filled the cache.
+    for k in [k for k in e if k.startswith("LC_") and k != "LC_ALL"]:
+        del e[k]
+    e.pop("LANGUAGE", None)
     # Build in UTC, as Arch's clean chroot does. Builds inherited the host's
     # zone, America/Edmonton, which tzdata 2026c moves to permanent UTC-6 on
     # 2026-11-01. A mid-year rule change makes CPython's time constants
