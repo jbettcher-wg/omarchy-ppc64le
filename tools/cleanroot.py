@@ -327,7 +327,22 @@ exec env -i PATH=/usr/bin LANG=C.UTF-8 TZ=UTC HOME=/root "$@"
         if r.returncode:
             raise Error("pacman could not install or update the base root; see "
                         + str(log))
+        self._locales(log)
         open(stamp, "w").close()
+
+    # The locales Arch's chroots have: devtools' mkarchroot writes these two to
+    # /etc/locale.gen and runs locale-gen (LANG stays C.UTF-8, as here). Some
+    # builds need a real locale: gimp's gen-languages fails with "setlocale()
+    # failed ... install at least en_US.UTF-8".
+    LOCALES = "en_US.UTF-8 UTF-8\nde_DE.UTF-8 UTF-8\n"
+
+    def _locales(self, log):
+        """Generate LOCALES in the base. Every run, since a glibc update
+        replaces the locale archive."""
+        self._replace(os.path.join(self.base, "etc/locale.gen"), self.LOCALES.encode())
+        r = self._ns(self.base, ["chroot", self.base, "/usr/bin/locale-gen"], log)
+        if r.returncode:
+            raise Error("locale-gen failed in the base root; see " + str(log))
 
     def make(self, pkgbase, deps, log, optional=()):
         """A new root with `deps` installed. Returns (Root, names left out).
