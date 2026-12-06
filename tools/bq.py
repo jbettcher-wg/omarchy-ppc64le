@@ -2725,6 +2725,8 @@ def fetch_sources(work, conf, pre, env, log, slot, timeout):
             fh.write("--- fetch-sources (%d, shared %s) ---\n$ %s\n"
                      % (len(names), SRCDEST, " ".join(cmd)))
             fh.flush()
+            existed = {n for n in names
+                       if os.path.lexists(os.path.join(SRCDEST, n))}
             try:
                 rc = subprocess.run(cmd, cwd=work, stdout=fh,
                                     stderr=subprocess.STDOUT, env=env,
@@ -2734,6 +2736,19 @@ def fetch_sources(work, conf, pre, env, log, slot, timeout):
             if rc != 0:
                 fh.write("bq: fetch-sources exited %d; the build will try "
                          "the download itself\n" % rc)
+                # A VCS fetch that fails here (svn is not on the host, only
+                # in the build root) still leaves <name>/.makepkg behind, and
+                # the build's own makepkg then takes that directory for an
+                # existing checkout, warns "None of the targets are working
+                # copies" and builds from nothing: portsmf, 2026-12-06. Drop
+                # a directory this fetch created if it holds no files.
+                for n in sorted(set(names) - existed):
+                    d = os.path.join(SRCDEST, n)
+                    if (os.path.isdir(d) and not os.path.islink(d)
+                            and not any(fs for _r, _d, fs in os.walk(d))):
+                        shutil.rmtree(d, ignore_errors=True)
+                        fh.write("bq: removed %s: the failed fetch created "
+                                 "it and left no files\n" % d)
     finally:
         for fd in fds:
             os.close(fd)

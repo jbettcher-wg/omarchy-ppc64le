@@ -275,6 +275,20 @@ exec env -i PATH=/usr/bin LANG=C.UTF-8 TZ=UTC HOME=/root "$@"
                 return r
             time.sleep(wait)
 
+    def _download(self, root, args, log=None):
+        """Fetch what `pacman -S<args>` on `root` would install into the shared
+        cache, one root at a time. Roots made at once (bq -jN --clean-root)
+        otherwise download the same package together, and the second rename
+        of <pkg>.part fails because the first already moved it: "could not
+        rename .../pkgcache/ruby-debug-3.4.10-1-powerpc64le.pkg.tar.zst.part
+        ... (No such file or directory)", all three WebKit 2.54.4 roots at -j3,
+        2026-12-06. The installs that follow only read the cache, so they
+        still run in parallel."""
+        with self.lock, open(os.path.join(self.cache, ".download.lock"),
+                             "a") as lk:
+            fcntl.flock(lk, fcntl.LOCK_EX)
+            return self._pacman(root, args[:1] + ["-w"] + args[1:], log)
+
     def _put_dbs(self, root):
         dst = os.path.join(root, "var/lib/pacman/sync")
         os.makedirs(dst, exist_ok=True)
@@ -376,10 +390,15 @@ exec env -i PATH=/usr/bin LANG=C.UTF-8 TZ=UTC HOME=/root "$@"
                 raise Error("nothing supplies: " + " ".join(hard), hard)
             again = self._rebuilt(path)
             if again:
-                r = self._pacman(path, ["-S"] + again, log)
+                r = self._download(path, ["-S"] + again, log)
+                if r.returncode == 0:
+                    r = self._pacman(path, ["-S"] + again, log)
                 if r.returncode:
                     raise Error("pacman could not reinstall rebuilt packages")
-            r = self._pacman(path, ["-Su", "--needed", "--asdeps"] + want, log)
+            r = self._download(path, ["-Su", "--needed"] + want, log)
+            if r.returncode == 0:
+                r = self._pacman(path, ["-Su", "--needed", "--asdeps"] + want,
+                                 log)
             if r.returncode:
                 why = re.findall(r"^(?:error: .*|:: .*(?:conflict|requires).*)$",
                                  r.stdout, re.M)
