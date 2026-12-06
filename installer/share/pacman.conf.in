@@ -8,12 +8,12 @@
 # architecture that step does not merely add nothing -- it removes the only
 # working package source. It is not run here, at install time or at first boot.
 #
-# What replaces it: Arch POWER stays the base distribution and the project's own
-# packages come from a repository listed *ahead* of it, so repo order does the
-# overriding and nothing in [base] has to be rebuilt.
+# What replaces it: our own repositories, which carry the whole install. Arch
+# POWER's [base-any]/[base] can follow them as a fallback for packages we do
+# not build yet; the installer asks (omp-install --archpower-fallback yes|no).
 #
-# Repo order below is load-bearing: our own repositories first, Arch POWER
-# after them. Where both an optimised pool ([omarchy-power9]) and the baseline
+# Repo order below is load-bearing: our own repositories first, Arch POWER (if
+# kept) after them. Where both an optimised pool ([omarchy-power9]) and the baseline
 # ([omarchy-ppc64le], POWER8-legal and so good on every ppc64le machine) are
 # configured, the optimised one is written first: pacman takes the first repo
 # carrying a name, so the optimised build wins where one exists and the
@@ -33,8 +33,4 @@ SigLevel    = @OMP_BASE_SIGLEVEL@
 LocalFileSigLevel = Optional
 
 @OMP_REPO_STANZA@
-[base-any]
-Server = @OMP_BASE_ANY_SERVER@
-
-[base]
-Server = @OMP_BASE_SERVER@
+@OMP_BASE_STANZAS@

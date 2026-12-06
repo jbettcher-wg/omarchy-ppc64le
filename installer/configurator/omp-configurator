@@ -354,6 +354,30 @@ Keyboard,$keyboard" |
   done
 }
 
+# STEP 2b: PACKAGE SOURCES
+
+# Our repositories carry everything this installer puts on the machine. Arch
+# POWER can stay listed after them for packages we do not build yet, which AUR
+# builds often need. The default keeps it: that is what every install did before
+# this was a question. Ctrl+C ends the install, as on the other screens.
+archpower_fallback=yes
+
+fallback_form() {
+  local rc
+  step "Package sources"
+  say "Omarchy for POWER's own repositories carry everything this installer puts on the machine."
+  say --foreground 8 "Arch POWER can stay listed after them, for packages we do not build yet."
+  say --foreground 8 "Without it, only our repositories are used, and AUR builds may hit missing dependencies."
+  echo
+  gum confirm --affirmative "Yes, keep Arch POWER" --negative "No, ours only" \
+    "Keep Arch POWER as a fallback?" && rc=0 || rc=$?
+  case $rc in
+    0) archpower_fallback=yes ;;
+    1) archpower_fallback=no ;;
+    *) abort ;;
+  esac
+}
+
 # STEP 3: DISK
 
 get_disk_info() {
@@ -549,7 +573,8 @@ omp_confirm_and_install() {
     "Hostname|$hostname" \
     "User|$user_value" \
     "Timezone|$timezone" \
-    "Keyboard|$keyboard" |
+    "Keyboard|$keyboard" \
+    "Arch POWER fallback|$archpower_fallback" |
     gum table -s "|" -p | sed "s/^/${PADDING_LEFT_SPACES}/"
   echo
   say --foreground 1 "Everything on $disk will be erased. There is no recovery."
@@ -567,6 +592,7 @@ omp_confirm_and_install() {
     --timezone "$timezone"
     --locale "$OMP_LOCALE"
     --keymap "$keyboard"
+    --archpower-fallback "$archpower_fallback"
     --yes
   )
   # "Prepare this machine for another owner" (Ctrl+C at the keyboard screen)
@@ -615,6 +641,7 @@ wait_for_stable_terminal
 greeter
 keyboard_form
 user_step
+fallback_form
 
 while true; do
   disk_form

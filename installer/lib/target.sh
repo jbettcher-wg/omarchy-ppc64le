@@ -92,6 +92,21 @@ render_pacman_conf() {
     note="No [$OMP_REPO_NAME] stanza: --repo-server was 'none'. Arch POWER only."
   fi
 
+  # Arch POWER's repositories, after ours, only when the fallback is kept.
+  local base_stanzas
+  if ((${OMP_ARCHPOWER_FALLBACK:-1})); then
+    base_stanzas="# Arch POWER, the fallback for packages our repositories do not carry.
+[base-any]
+Server = $OMP_BASE_ANY_SERVER
+
+[base]
+Server = $OMP_BASE_SERVER"
+  else
+    base_stanzas="# No Arch POWER fallback (omp-install --archpower-fallback no): only the
+# repositories above. To add it later, append its [base-any] and [base]
+# stanzas here, install archpower-keyring and run pacman-key --populate archpower."
+  fi
+
   if ((OMP_DRY_RUN && !force)); then
     printf '  would write %s\n' "$out" >&2
     return 0
@@ -99,12 +114,11 @@ render_pacman_conf() {
 
   mkdir -p "$(dirname "$out")"
   awk -v stanza="$stanza" -v note="$note" \
-    -v basesig="$OMP_BASE_SIGLEVEL" -v baseany="$OMP_BASE_ANY_SERVER" -v base="$OMP_BASE_SERVER" '
+    -v basesig="$OMP_BASE_SIGLEVEL" -v basestanzas="$base_stanzas" '
     { gsub(/@OMP_REPO_STANZA@/, stanza)
       gsub(/@OMP_SIGLEVEL_NOTE@/, note)
       gsub(/@OMP_BASE_SIGLEVEL@/, basesig)
-      gsub(/@OMP_BASE_ANY_SERVER@/, baseany)
-      gsub(/@OMP_BASE_SERVER@/, base)
+      gsub(/@OMP_BASE_STANZAS@/, basestanzas)
       print }
   ' "$OMP_SHARE/pacman.conf.in" >"$out"
 }

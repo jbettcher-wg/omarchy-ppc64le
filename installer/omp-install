@@ -115,6 +115,12 @@ OMP_BASELINE_REPO_SIGLEVEL="${OMP_BASELINE_REPO_SIGLEVEL:-}"
 OMP_BASE_SERVER="${OMP_BASE_SERVER:-https://repo.archlinuxpower.org/base/\$arch}"
 OMP_BASE_ANY_SERVER="${OMP_BASE_ANY_SERVER:-https://repo.archlinuxpower.org/base/any}"
 OMP_BASE_SIGLEVEL="${OMP_BASE_SIGLEVEL:-Required DatabaseOptional}"
+# Arch POWER's [base-any]/[base], listed after our repositories as a fallback for
+# packages we do not build yet. 1 is what every install did before this was a
+# question; 0 (--archpower-fallback no) writes neither stanza, installs no
+# archpower-keyring and imports none of its keys. Our repositories carry the
+# whole install either way (base requires omarchy-ppc64le-keyring since 4-4.3).
+OMP_ARCHPOWER_FALLBACK="${OMP_ARCHPOWER_FALLBACK:-1}"
 
 OMP_MANIFEST="${OMP_MANIFEST:-$OMP_SHARE/omp-base.packages}"
 OMP_PACSTRAP_CONF=""
@@ -188,6 +194,9 @@ Packages:
   --repo-siglevel LEVEL        REQUIRED, see below
   --base-server URL            Arch POWER [base] Server=
   --base-any-server URL        Arch POWER [base-any] Server=
+  --archpower-fallback yes|no  keep Arch POWER's [base-any]/[base] after our
+                               repositories, for packages we do not build yet
+                               (default yes). 'no': our repositories only
   --pacstrap-conf FILE         use this pacman.conf for the install itself
                                (an offline mirror on the ISO, typically)
 
@@ -256,6 +265,14 @@ while (($#)); do
     --base-server) OMP_BASE_SERVER="$2"; shift 2 ;;
     --base-any-server) OMP_BASE_ANY_SERVER="$2"; shift 2 ;;
     --base-siglevel) OMP_BASE_SIGLEVEL="$2"; shift 2 ;;
+    --archpower-fallback)
+      case "$2" in
+        yes) OMP_ARCHPOWER_FALLBACK=1 ;;
+        no) OMP_ARCHPOWER_FALLBACK=0 ;;
+        *) usage >&2; die "--archpower-fallback takes yes or no, not '$2'" ;;
+      esac
+      shift 2
+      ;;
     --pacstrap-conf) OMP_PACSTRAP_CONF="$2"; shift 2 ;;
     --hostname) OMP_HOSTNAME="$2"; shift 2 ;;
     --timezone) OMP_TIMEZONE="$2"; shift 2 ;;
@@ -439,6 +456,14 @@ if [[ -n $OMP_BASELINE_REPO_NAME ]]; then
   fi
 fi
 
+if ((OMP_ARCHPOWER_FALLBACK)); then
+  log "Arch POWER fallback: yes -- [base-any] $OMP_BASE_ANY_SERVER, [base] $OMP_BASE_SERVER"
+else
+  log "Arch POWER fallback: no -- our repositories only"
+  [[ ${OMP_REPO_SERVERS[0]:-} == none ]] &&
+    die "--repo-server none with --archpower-fallback no leaves no package source at all"
+fi
+
 # ------------------------------------------------- pacman.conf + manifest ----
 phase "Preparing live environment"
 step "Resolving the package set"
@@ -456,6 +481,9 @@ OMP_PACKAGES+=("$OMP_KERNEL_PKG")
 # which is why the manifest does not list it -- and why, without this, a pSeries
 # install finished with no bootloader and a disk SLOF could not boot.
 [[ $OMP_PLATFORM == pseries ]] && OMP_PACKAGES+=(grub)
+# Named on the command line, so it is installed explicitly: base only lists it
+# as optional, and an orphan sweep must not take the keys for repos still read.
+((OMP_ARCHPOWER_FALLBACK)) && OMP_PACKAGES+=(archpower-keyring)
 resolve_packages "$OMP_PACSTRAP_CONF" "${OMP_PACKAGES[@]}"
 # The dashboard's package bar needs the number pacstrap will actually install,
 # dependencies included. resolved.txt is exactly that list, so hand it over
@@ -506,8 +534,27 @@ fi
 step "keyring"
 run_loud arch-chroot "$OMP_MNT" pacman-key --init ||
   die "pacman-key --init failed in the target -- see $OMP_LOG_FILE"
-run_loud arch-chroot "$OMP_MNT" pacman-key --populate archpower ||
-  die "pacman-key --populate archpower failed -- see $OMP_LOG_FILE"
+# Populate whichever keyrings the target holds: omarchy-ppc64le (base 4-4.3 and
+# later) and, with the fallback, archpower. Media built before 4-4.3 still bring
+# archpower-keyring in through base; it is populated then too, which is harmless.
+_rings=()
+if ((OMP_DRY_RUN)); then
+  # Nothing is installed to look at: show what a real run expects.
+  _rings=(omarchy-ppc64le)
+  ((OMP_ARCHPOWER_FALLBACK)) && _rings+=(archpower)
+else
+  for _r in omarchy-ppc64le archpower; do
+    [[ -r $OMP_MNT/usr/share/pacman/keyrings/$_r.gpg ]] && _rings+=("$_r")
+  done
+  if ((OMP_ARCHPOWER_FALLBACK)) && [[ " ${_rings[*]} " != *" archpower "* ]]; then
+    die "the Arch POWER fallback was chosen but archpower-keyring is not in the target"
+  fi
+  ((${#_rings[@]})) || warn "no keyring package in the target; pacman-key has nothing to populate"
+fi
+for _r in "${_rings[@]}"; do
+  run_loud arch-chroot "$OMP_MNT" pacman-key --populate "$_r" ||
+    die "pacman-key --populate $_r failed -- see $OMP_LOG_FILE"
+done
 
 # keep the configuration the install actually used
 phase "Configuring system"
