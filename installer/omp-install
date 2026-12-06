@@ -117,9 +117,10 @@ OMP_BASE_ANY_SERVER="${OMP_BASE_ANY_SERVER:-https://repo.archlinuxpower.org/base
 OMP_BASE_SIGLEVEL="${OMP_BASE_SIGLEVEL:-Required DatabaseOptional}"
 # Arch POWER's [base-any]/[base], listed after our repositories as a fallback for
 # packages we do not build yet. 1 is what every install did before this was a
-# question; 0 (--archpower-fallback no) writes neither stanza, installs no
-# archpower-keyring and imports none of its keys. Our repositories carry the
-# whole install either way (base requires omarchy-ppc64le-keyring since 4-4.3).
+# question; 0 (--archpower-fallback no) writes neither stanza. Our repositories
+# carry the whole install either way: base requires omarchy-ppc64le-keyring
+# (since 4-4.3), which also carries Arch POWER's public keys and provides
+# archpower-keyring and archlinux-keyring.
 OMP_ARCHPOWER_FALLBACK="${OMP_ARCHPOWER_FALLBACK:-1}"
 
 OMP_MANIFEST="${OMP_MANIFEST:-$OMP_SHARE/omp-base.packages}"
@@ -481,9 +482,6 @@ OMP_PACKAGES+=("$OMP_KERNEL_PKG")
 # which is why the manifest does not list it -- and why, without this, a pSeries
 # install finished with no bootloader and a disk SLOF could not boot.
 [[ $OMP_PLATFORM == pseries ]] && OMP_PACKAGES+=(grub)
-# Named on the command line, so it is installed explicitly: base only lists it
-# as optional, and an orphan sweep must not take the keys for repos still read.
-((OMP_ARCHPOWER_FALLBACK)) && OMP_PACKAGES+=(archpower-keyring)
 resolve_packages "$OMP_PACSTRAP_CONF" "${OMP_PACKAGES[@]}"
 # The dashboard's package bar needs the number pacstrap will actually install,
 # dependencies included. resolved.txt is exactly that list, so hand it over
@@ -534,20 +532,24 @@ fi
 step "keyring"
 run_loud arch-chroot "$OMP_MNT" pacman-key --init ||
   die "pacman-key --init failed in the target -- see $OMP_LOG_FILE"
-# Populate whichever keyrings the target holds: omarchy-ppc64le (base 4-4.3 and
-# later) and, with the fallback, archpower. Media built before 4-4.3 still bring
-# archpower-keyring in through base; it is populated then too, which is harmless.
+# Populate our key, and Arch POWER's when its repositories are kept. Both
+# files come with omarchy-ppc64le-keyring (base 4-4.3 and later); media built
+# before that bring archpower.gpg in through archpower-keyring and have no
+# omarchy-ppc64le.gpg, so each is populated only if present. The keyring's own
+# install scriptlet may already have imported Arch POWER's keys during pacstrap
+# (it reads the pacman package's default pacman.conf, which lists [base]); on a
+# no-fallback install that leaves keys with no repository using them: harmless.
 _rings=()
 if ((OMP_DRY_RUN)); then
   # Nothing is installed to look at: show what a real run expects.
   _rings=(omarchy-ppc64le)
   ((OMP_ARCHPOWER_FALLBACK)) && _rings+=(archpower)
 else
-  for _r in omarchy-ppc64le archpower; do
-    [[ -r $OMP_MNT/usr/share/pacman/keyrings/$_r.gpg ]] && _rings+=("$_r")
-  done
-  if ((OMP_ARCHPOWER_FALLBACK)) && [[ " ${_rings[*]} " != *" archpower "* ]]; then
-    die "the Arch POWER fallback was chosen but archpower-keyring is not in the target"
+  [[ -r $OMP_MNT/usr/share/pacman/keyrings/omarchy-ppc64le.gpg ]] && _rings+=(omarchy-ppc64le)
+  if ((OMP_ARCHPOWER_FALLBACK)); then
+    [[ -r $OMP_MNT/usr/share/pacman/keyrings/archpower.gpg ]] ||
+      die "the Arch POWER fallback was chosen but no keyring in the target carries archpower.gpg"
+    _rings+=(archpower)
   fi
   ((${#_rings[@]})) || warn "no keyring package in the target; pacman-key has nothing to populate"
 fi
