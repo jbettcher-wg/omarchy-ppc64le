@@ -34,7 +34,8 @@
 #     in the 4-byte-needle path -- up to the block's 24 per file.
 #
 # Floor: ISA_GUARD_FLOOR=power8|power9 overrides; otherwise it comes from the
-# lane's CFLAGS (-mcpu=power8|power9), read from $BUILDROOT/makepkg.conf.
+# lane's CFLAGS (-mcpu=power8|power9), read from $MAKEPKG_CONF (bq passes the
+# calling run's own config) or else $BUILDROOT/makepkg.conf.
 # Exit 0 = clean, 1 = finding (bq quarantines the package).
 set -uo pipefail
 
@@ -45,10 +46,11 @@ command -v powerpc64le-unknown-linux-gnu-objdump >/dev/null 2>&1 &&
   OBJDUMP=${OBJDUMP_OVERRIDE:-powerpc64le-unknown-linux-gnu-objdump}
 
 floor=${ISA_GUARD_FLOOR:-}
-if [ -z "$floor" ] && [ -n "${BUILDROOT:-}" ] && [ -r "$BUILDROOT/makepkg.conf" ]; then
+conf=${MAKEPKG_CONF:-${BUILDROOT:+$BUILDROOT/makepkg.conf}}
+if [ -z "$floor" ] && [ -n "$conf" ] && [ -r "$conf" ]; then
   cflags=$(bash -c 'source "$1" >/dev/null 2>&1
                     for f in "$1".d/*.conf; do [ -r "$f" ] && source "$f" >/dev/null 2>&1; done
-                    printf "%s" "$CFLAGS"' _ "$BUILDROOT/makepkg.conf")
+                    printf "%s" "$CFLAGS"' _ "$conf")
   case " $cflags " in
     *" -mcpu=power8 "*) floor=power8 ;;
     *" -mcpu=power9 "*) floor=power9 ;;

@@ -82,6 +82,22 @@ import functools
 import threading
 import subprocess
 from collections import defaultdict
+import atexit
+
+
+def _remove_at_exit(*paths):
+    """Delete this process's own files and directories when bq exits."""
+    def _rm():
+        for p in paths:
+            try:
+                if os.path.islink(p) or os.path.isfile(p):
+                    os.unlink(p)
+                elif os.path.isdir(p):
+                    shutil.rmtree(p, ignore_errors=True)
+            except OSError:
+                pass
+    atexit.register(_rm)
+
 
 HOME = os.path.expanduser("~")
 OMARCHY = os.path.join(HOME, "Development/omarchy-ppc64le")
@@ -1640,18 +1656,25 @@ class Slot:
             # resumed or interleaved serial run behaves exactly as before.
             self.layer = base
             self.layers = [base]
-        self.conf = os.path.join(BUILDROOT, "makepkg.conf"
+        # Named for this bq process. Two bq runs in one buildroot (a side run
+        # beside a long queue) used to share makepkg.conf / makepkg.conf.slotN,
+        # so each rewrote the other's PKGDEST and MAKEFLAGS mid-build: a kernel
+        # run's --pkgdest side pool lost two packages to repo-ppc64le/
+        # (2026-12-06). gandalf gets this path as MAKEPKG_CONF.
+        self.conf = os.path.join(BUILDROOT, "makepkg.conf.%d" % os.getpid()
                                  if args.jobs == 1 else
-                                 "makepkg.conf.slot%d" % idx)
+                                 "makepkg.conf.%d.slot%d" % (os.getpid(), idx))
+        _remove_at_exit(self.conf, self.conf + ".d")
         # makepkg loads drop-ins only from "$MAKEPKG_CONF.d" -- the config's
         # own name plus .d. A serial run's makepkg.conf finds the buildroot's
         # makepkg.conf.d (where build-ppc64le.sh installs 00-power8.conf); a
         # slot's makepkg.conf.slotN looked for makepkg.conf.slotN.d, found
         # nothing, and every -j>1 POWER8 run silently lost the drop-in: no
         # _power8, so rust shipped a pwr9 libstd. Point each slot at the same
-        # directory.
+        # directory. Now that every config is named per process, a serial
+        # run's needs the link too.
         dropins = os.path.join(BUILDROOT, "makepkg.conf.d")
-        if args.jobs > 1 and os.path.isdir(dropins):
+        if os.path.isdir(dropins):
             link = self.conf + ".d"
             if os.path.islink(link) or not os.path.exists(link):
                 if os.path.islink(link):
@@ -2805,7 +2828,10 @@ def visible_makepkg_conf():
     src = os.path.realpath(SYSTEM_MAKEPKG_CONF)
     if src.startswith(("/home/", "/mnt/", "/var/tmp/")):
         return
-    d = os.path.join(BUILDROOT, "cleanroot", "system-makepkg")
+    # Per process: every run used to rmtree and rewrite one shared copy at
+    # start, under the feet of another run's builds that source it.
+    d = os.path.join(BUILDROOT, "cleanroot", "system-makepkg.%d" % os.getpid())
+    _remove_at_exit(d)
     shutil.rmtree(d, ignore_errors=True)
     os.makedirs(os.path.join(d, "makepkg.conf.d"))
     dst = os.path.join(d, "makepkg.conf")
@@ -3098,7 +3124,8 @@ def _build_one(pkgbase, recipe_src, args, st, slot, tmp):
                                capture_output=True, text=True,
                                timeout=1800,
                                env={**os.environ, "SYSROOT": args.sysroot,
-                                    "BUILDROOT": BUILDROOT})
+                                    "BUILDROOT": BUILDROOT,
+                                    "MAKEPKG_CONF": slot.conf})
             with open(log, "a") as fh:
                 fh.write("\n--- %s ---\n" % os.path.basename(_g)
                          + g.stdout + g.stderr)
