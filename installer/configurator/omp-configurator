@@ -587,7 +587,7 @@ omp_confirm_and_install() {
     --disk "$disk"
     --kernel "$OMP_KERNEL"
     --repo-name "$OMP_REPO_NAME"
-    --repo-siglevel optional-trustall
+    --repo-siglevel required
     --hostname "$hostname"
     --timezone "$timezone"
     --locale "$OMP_LOCALE"

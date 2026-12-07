@@ -223,7 +223,9 @@ if ((BUNDLE_REPO)); then
     [[ -f $REPO_POOL/$_file.sig ]] && cp --reflink=auto "$REPO_POOL/$_file.sig" "$BUNDLE_DIR/"
     _files+=("$BUNDLE_DIR/$_file")
   done <<<"$_closure"
-  LC_ALL=C.UTF-8 repo-add -q "$BUNDLE_DIR/$REPO_NAME.db.tar.gz" "${_files[@]}"
+  # --include-sigs: the copied .sig files go into each entry as %PGPSIG%, as in
+  # the published db (pacman 7's repo-add embeds them only when asked).
+  LC_ALL=C.UTF-8 repo-add -q --include-sigs "$BUNDLE_DIR/$REPO_NAME.db.tar.gz" "${_files[@]}"
   echo "==> bundle: ${#_files[@]} of $(wc -l <<<"$_closure") install packages come from [$REPO_NAME] ($(du -sh "$BUNDLE_DIR" | cut -f1))"
 fi
 
@@ -321,7 +323,7 @@ fi
 _live="$rendered/airootfs/etc/pacman.conf"
 mkdir -p "$(dirname "$_live")"
 _fallback=""
-[[ -n $BASELINE_REPO_NAME ]] && _fallback=$(printf '[%s]\nSigLevel = PackageNever DatabaseOptional TrustAll\nServer = %s\n' \
+[[ -n $BASELINE_REPO_NAME ]] && _fallback=$(printf '[%s]\nSigLevel = Required DatabaseOptional\nServer = %s\n' \
   "$BASELINE_REPO_NAME" "$BASELINE_REPO_SERVER")
 awk -v servers="$(printf '%s\n' "${_servers[@]}" | grep . | sed 's/^/Server = /')" -v fallback="$_fallback" '
   /^Server = file:\/\/@OMP_REPO_DIR@/ { print servers; next }

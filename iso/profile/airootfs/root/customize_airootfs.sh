@@ -6,4 +6,6 @@ set -e -u -x
 
 # XXX Avoid error in step "Creating a list of installed packages on live-enviroment..."
 pacman-key --init
-pacman-key --populate archpower
+# omarchy-ppc64le-keyring carries both: our repositories' key, and Arch
+# POWER's for its [base]/[base-any] fallback.
+pacman-key --populate omarchy-ppc64le archpower
