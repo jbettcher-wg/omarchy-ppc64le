@@ -74,5 +74,7 @@ echo "==> databases -> $DEST"
 rclone copy "${DRY[@]}" --copy-links \
   --include "$REPO_NAME.db" --include "$REPO_NAME.db.tar.gz" \
   --include "$REPO_NAME.files" --include "$REPO_NAME.files.tar.gz" \
+  --include "$REPO_NAME.db.sig" --include "$REPO_NAME.db.tar.gz.sig" \
+  --include "$REPO_NAME.files.sig" --include "$REPO_NAME.files.tar.gz.sig" \
   "$REPO" "$DEST"
 echo "==> done"
