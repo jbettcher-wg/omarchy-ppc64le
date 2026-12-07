@@ -34,7 +34,7 @@
 #   tools/repo-publish.sh            # dry run: report what would change
 #   tools/repo-publish.sh --commit   # rewrite the deployed db
 #   REPO=<dir> REPO_NAME=<name> ...   # another pool, e.g. repo-ppc64le / omarchy-ppc64le
-#   SIGN_KEY=0B0F4F4AC556DB7D! GNUPGHOME=<dir holding the secret subkey> ... --commit
+#   SIGN_KEY=0B0F4F4AC556DB7D! ... --commit
 #                                    # also sign (see "Signing" below)
 #
 # Signing. With SIGN_KEY set, --commit gives every package file the db will
@@ -45,8 +45,14 @@
 # never has to fetch a .sig from R2 (whose 404 page is too large for pacman).
 # Every signature is checked with gpgv against the public key that
 # omarchy-ppc64le-keyring ships, and must come from its primary key; one that
-# does not stops the publish. The secret key never has to be on this machine's
-# disk: point GNUPGHOME at the key stick and let gpg-agent ask for the passphrase.
+# does not stops the publish.
+#
+# Where the secret key lives: the signing subkey alone, passphrase-protected,
+# in ~/.gnupg-omarchy-sign (used when GNUPGHOME is unset); the certify-only
+# primary stays offline on the key stick. gpg-agent asks for the passphrase,
+# and every signed run ends by flushing the agent's cached passphrases, success
+# or failure, so nothing else running as this user can sign on the back of it.
+# GNUPGHOME=<dir> overrides (e.g. the stick itself).
 # Without SIGN_KEY nothing changes.
 set -uo pipefail
 
@@ -68,7 +74,20 @@ SIGN_KEY=${SIGN_KEY:-}
 # fingerprint of its primary key: what a client's pacman will trust.
 SIGN_PUBKEY=${SIGN_PUBKEY:-$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)/../omarchy-ppc64le-packaging/ours/omarchy-ppc64le-keyring/omarchy-ppc64le.gpg}
 SIGN_PRIMARY=${SIGN_PRIMARY:-31B7002732CB146A841717AE7215840DD862F392}
+VERIFY_KEYRING= dbdir=
+cleanup() {
+  [ -n "$dbdir" ] && rm -rf "$dbdir"
+  [ -n "$VERIFY_KEYRING" ] && rm -f "$VERIFY_KEYRING"
+  # SIGHUP semantics: flushes every cached passphrase of this GNUPGHOME's agent.
+  [ -n "$SIGN_KEY" ] && gpgconf --reload gpg-agent >/dev/null 2>&1
+  return 0
+}
+trap cleanup EXIT
 if [ -n "$SIGN_KEY" ]; then
+  if [ -z "${GNUPGHOME:-}" ] && [ -d "$HOME/.gnupg-omarchy-sign" ]; then
+    export GNUPGHOME=$HOME/.gnupg-omarchy-sign
+  fi
+  echo "signing key home  : ${GNUPGHOME:-$HOME/.gnupg}"
   [ -r "$SIGN_PUBKEY" ] || { echo "no public key at $SIGN_PUBKEY" >&2; exit 2; }
   command -v gpgv >/dev/null || { echo "gpgv not found" >&2; exit 2; }
   VERIFY_KEYRING=$(mktemp)
@@ -170,7 +189,7 @@ printf '    %s\n' "${held[@]:-}" | sed '/^    $/d' | sort
 # the db are hashed, so a normal run costs a handful of sha256sums.
 samever=()
 if [ -f "$DB" ]; then
-  dbdir=$(mktemp -d); trap 'rm -rf "$dbdir"' EXIT
+  dbdir=$(mktemp -d)
   bsdtar -xf "$DB" -C "$dbdir" 2>/dev/null
   for n in "${!bestfile[@]}"; do
     [ "${have[$n]:-}" = "${best[$n]}" ] || continue
@@ -243,5 +262,4 @@ if [ -n "$SIGN_KEY" ]; then
   done
   unsigned=$(bsdtar -xOf "$DB" --include='*/desc' | awk '/^%FILENAME%$/{n++} /^%PGPSIG%$/{s++} END{print n-s}')
   echo "db signatures     : $(basename "$DB").sig and files .sig verify; entries without %PGPSIG%: $unsigned"
-  rm -f "$VERIFY_KEYRING"
 fi
