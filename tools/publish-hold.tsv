@@ -3,5 +3,4 @@
 # delete the row to release it.
 dav1d	1.5.5-1.1 carries the unreleased VSX port (12 patches: MC, transforms, grain, CDEF, loop filter, warp, Wiener); held until it is released (first held 2026-11-24)
 dav1d-doc	built with dav1d 1.5.5-1.1; released with it
-fastppcx86	waits for Jordan's go: the Steam container fix and a live Steam test are still open (held 2026-12-01)
 gpsd	3.28-1 (baseline) moves libgps to .so.33; marble-common (ours) and Arch POWER's plasma5support 6.7.5 link .so.32. Release with marble and plasma5support at Plasma 6.8 (held 2026-12-06)
