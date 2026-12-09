@@ -25,6 +25,11 @@
 #   REPO        local repo directory (default <project>/repo)
 #   REPO_NAME   database name, and the top-level prefix in the bucket
 #               (default omarchy-power9)
+#   R2_TRANSFERS  parallel package uploads (default 16). Under a bandwidth cap
+#               (RCLONE_BWLIMIT) lower it and upload in multipart pieces, or a
+#               large package's single PUT runs for minutes and R2 answers 502:
+#               R2_TRANSFERS=4 RCLONE_S3_UPLOAD_CUTOFF=8M RCLONE_S3_CHUNK_SIZE=8M
+#               RCLONE_S3_UPLOAD_CONCURRENCY=1
 #
 # pacman.conf on a client then reads:
 #   [omarchy-power9]
@@ -67,7 +72,7 @@ done < <(bsdtar -xOf "$DB" --include='*/desc' | awk '/^%FILENAME%$/ { getline; p
 ((!missing)) || { echo "repo-r2-sync: refusing to publish an incomplete repo" >&2; exit 1; }
 
 echo "==> $(grep -vc '\.sig$' "$list") packages -> $DEST"
-rclone copy "${DRY[@]}" --files-from "$list" --transfers 16 --checkers 32 \
+rclone copy "${DRY[@]}" --files-from "$list" --transfers "${R2_TRANSFERS:-16}" --checkers 32 \
   --stats 30s --stats-one-line "$REPO" "$DEST"
 
 echo "==> databases -> $DEST"
