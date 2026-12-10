@@ -33,7 +33,7 @@ model, and POWER is in it as two platforms, `ppc64le` and `ppc64le-power9`
 | Packages in the `omarchy-power9` pool (POWER9-optimised, opt-in) | **1,676** |
 | Build scripts in [omarchy-ppc64le-packaging](https://github.com/jbettcher-wg/omarchy-ppc64le-packaging) | 4,689 pkgbases |
 | Omarchy version | 4.5.0, stable channel (`omarchy` 4.5.0-9, `omarchy-settings` 4.5.0-5) |
-| Kernel | baseline `linux-omarchy` 7.3.5 (4K pages) and `linux-omarchy-64k`; POWER9 `linux-power9` 7.3.5 and `linux-power9-64k`, with `linux-power9-7.2` (7.2.9) kept as a fallback |
+| Kernel | baseline `linux-omarchy-power` 7.3.8 (4K pages) and `linux-omarchy-power-64k` (`linux-omarchy` until 7.3.8-1); POWER9 `linux-power9` 7.3.5 and `linux-power9-64k`, with `linux-power9-7.2` (7.2.9) kept as a fallback |
 | Latest ISO | `omarchy-2026.09.24-ppc64le.iso` — baseline, installs on any ppc64le machine |
 | Installer | ISO + `omp-install`, PowerNV and pSeries |
 | Release channel | not public yet; packages are unsigned |

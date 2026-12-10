@@ -453,13 +453,15 @@ selected with `--repo-name` / `--pool` (`--power9` for the optimised one) and
 
 A baseline ISO needs three things beyond a POWER8-legal package pool:
 
-1. **A POWER8 kernel. Resolved: `linux-omarchy` / `linux-omarchy-64k`.** Those
+1. **A POWER8 kernel. Resolved: `linux-omarchy-power` / `linux-omarchy-power-64k`**
+   (`linux-omarchy` / `linux-omarchy-64k` until 7.3.8-1, renamed to keep clear of
+   upstream Omarchy's x86 `linux-omarchy`). Those
    are the linux-power9 recipe with the patch set unchanged and the config
    differing in exactly the CPU selection (`CONFIG_POWER8_CPU=y`,
    `CONFIG_TARGET_CPU="power8"`), built into the baseline pool. The kernel now
    follows the pool rather than being fixed: `iso/build.sh` renders it into
    `packages.ppc64le`, `grub/grub.cfg` and the mkinitcpio preset from
-   `@OMP_KERNEL_PKG@` (baseline `linux-omarchy`, `--power9` `linux-power9`,
+   `@OMP_KERNEL_PKG@` (baseline `linux-omarchy-power`, `--power9` `linux-power9`,
    `--kernel` overrides), refuses to build if that kernel is not in the pool's
    database, and bakes it into `share/kernel-pkg.conf` so `omp-install` and
    `omp-configurator` install the kernel the medium booted. What follows is the

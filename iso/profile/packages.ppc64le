@@ -49,7 +49,7 @@ libusb-compat
 # PHB#30 fences while pacstrap is writing, 7.1 deadlocks eehd on
 # pci_rescan_remove_lock and the install hangs with no recovery. 0006 fixes
 # that and is only in our tree. Same 4K pages, same amdgpu=m.
-# Rendered by iso/build.sh from the pool: linux-omarchy (POWER8-configured, same
+# Rendered by iso/build.sh from the pool: linux-omarchy-power (POWER8-configured, same
 # patch set) for the baseline, linux-power9 for --power9.
 @OMP_KERNEL_PKG@
 linux-atm

@@ -10,7 +10,7 @@
 # which is what mkinitcpio's own pacman hook keys on.
 #
 # This file is a template. iso/build.sh renames it to <kernel>.preset and fills
-# @OMP_KERNEL_PKG@ from the pool: linux-omarchy for the baseline, linux-power9
+# @OMP_KERNEL_PKG@ from the pool: linux-omarchy-power for the baseline, linux-power9
 # for --power9. The filename matters -- mkinitcpio keys the preset on it.
 
 PRESETS=('archiso')

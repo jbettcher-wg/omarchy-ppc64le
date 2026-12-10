@@ -263,6 +263,9 @@ configure_initramfs() {
   #
   #   ==> ERROR: Invalid option -k -- '/boot/vmlinuz-linux-omarchy' must be readable
   #
+  # (linux-omarchy is the baseline kernel's name before 7.3.8-2; it is
+  # linux-omarchy-power now.)
+  #
   # The boot entry needs that file regardless of who put it there, so put it
   # there ourselves for every packaged kernel and let the hook be a bonus.
   local _pb _kver _pbname _src _dst

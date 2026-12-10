@@ -1,7 +1,8 @@
 # powerpc exit-path series, ready to send
 
 `git format-patch` output for the three powerpc kernel patches carried in
-`ours/linux-omarchy` and `ours/linux-power9`. Generated against pristine
+`ours/linux-omarchy-power` (`ours/linux-omarchy` before 7.3.8-2) and
+`ours/linux-power9`. Generated against pristine
 7.2.6; all three apply cleanly to it and pass `checkpatch.pl` with zero
 errors and zero warnings.
 

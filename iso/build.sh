@@ -112,13 +112,13 @@ fi
 # installer ever runs. linux-power9 is built -mcpu=power9, so a baseline ISO
 # carrying it takes an illegal instruction on a POWER8 long before there is a
 # console to say so -- and the baseline pool does not even contain it. The
-# baseline ships linux-omarchy, the same patch set configured POWER8. The name is
+# baseline ships linux-omarchy-power, the same patch set configured POWER8. The name is
 # also baked into share/kernel-pkg.conf below, so omp-install installs the kernel
 # the medium booted rather than restating a default of its own.
 if [[ -z $KERNEL_PKG ]]; then
   case "$REPO_NAME" in
     omarchy-power9) KERNEL_PKG="linux-power9" ;;
-    *)              KERNEL_PKG="linux-omarchy" ;;
+    *)              KERNEL_PKG="linux-omarchy-power" ;;
   esac
 fi
 # The ISO filename follows the pool too: omarchy-<date>-ppc64le.iso for the
@@ -129,8 +129,8 @@ case "$REPO_NAME" in
 esac
 
 # Is $KERNEL_PKG in the pool's database? Matched on the db entry name
-# (<pkgname>-<pkgver>-<pkgrel>/), not a file glob: linux-omarchy-[0-9]* would
-# also match linux-omarchy-64k-..., and a 64K kernel standing in for the 4K one
+# (<pkgname>-<pkgver>-<pkgrel>/), not a file glob: linux-omarchy-power-[0-9]* would
+# also match linux-omarchy-power-64k-..., and a 64K kernel standing in for the 4K one
 # is exactly the silent substitution this check exists to prevent.
 kernel_in_pool() {
   [[ -f $REPO_DB ]] || return 1
@@ -201,7 +201,7 @@ if ((BUNDLE_REPO)); then
   mapfile -t _want < <(sed -e 's/#.*//' -e 's/[[:space:]]*$//' "$PROJECT/installer/share/omp-base.packages" | awk 'NF')
   _want+=("$KERNEL_PKG" grub)
   # omp-install adds the 64K-page twin of our kernels; bundle it too.
-  case "$KERNEL_PKG" in linux-omarchy | linux-power9) _want+=("$KERNEL_PKG-64k") ;; esac
+  case "$KERNEL_PKG" in linux-omarchy-power | linux-power9) _want+=("$KERNEL_PKG-64k") ;; esac
   if ! _closure=$(pacman --config "$_res/pacman.conf" --dbpath "$_res/db" --arch powerpc64le \
         -Sp --print-format '%r %f' "${_want[@]}" 2>"$_res/err"); then
     echo "the install manifest does not resolve against [$REPO_NAME] + [base]:" >&2
@@ -304,7 +304,7 @@ printf '%s\n' "${_servers[@]}" | grep . > "$inst/share/repo-servers.conf"
 printf '%s\n' "$REPO_NAME" > "$inst/share/repo-name.conf"
 # And the kernel with it: the installed system should run the kernel the medium
 # booted. omp-install derives the same default from the repo name, but a
-# `--kernel` given here (say linux-omarchy-64k) has to reach the install too.
+# `--kernel` given here (say linux-omarchy-power-64k) has to reach the install too.
 printf '%s\n' "$KERNEL_PKG" > "$inst/share/kernel-pkg.conf"
 # The fallback pool for the installed system, read by omp-install like the two
 # above. Absent for the baseline ISO, whose pool has no fallback of ours.

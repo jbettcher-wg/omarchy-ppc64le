@@ -539,7 +539,7 @@ OMP_REPO_SERVER="${OMP_REPO_SERVER:-file:///run/archiso/bootmnt/omp-repo/$OMP_RE
 if [[ -z $OMP_KERNEL ]]; then
   case "$OMP_REPO_NAME" in
     omarchy-power9) OMP_KERNEL=linux-power9 ;;
-    *)              OMP_KERNEL=linux-omarchy ;;
+    *)              OMP_KERNEL=linux-omarchy-power ;;
   esac
 fi
 OMP_LOCALE="${OMP_LOCALE:-en_US.UTF-8}"

@@ -31,8 +31,8 @@ linux-ptl               # Intel Panther Lake kernel
 linux-ptl-headers
 linux-t2                # Apple T2 MacBook kernel
 linux-t2-headers
-linux-omarchy           # upstream's kernel (n1x, Qualcomm); ours of the same name is the
-linux-omarchy-headers   # baseline POWER kernel, and omp-install adds it per pool (--kernel)
+linux-omarchy           # upstream's x86/aarch64 kernel. Ours, the baseline POWER kernel, was
+linux-omarchy-headers   # renamed linux-omarchy-power to keep clear of it; omp-install adds it per pool
 
 # --- x86 graphics / firmware --------------------------------------------------
 nvidia-dkms nvidia-open-dkms nvidia-utils

@@ -66,7 +66,7 @@ OMP_BOOT_SIZE=2G
 #
 # No fixed default here. The kernel follows the pool, resolved once the repo
 # name is known (below the platform check): command line, then the environment,
-# then share/kernel-pkg.conf baked by iso/build.sh, then linux-omarchy for the
+# then share/kernel-pkg.conf baked by iso/build.sh, then linux-omarchy-power for the
 # baseline and linux-power9 for omarchy-power9. A fixed linux-power9 default put
 # a -mcpu=power9 kernel on POWER8 targets, and the baseline pool does not carry
 # linux-power9 at all.
@@ -172,7 +172,7 @@ Target selection (the installer enumerates, you choose -- it never guesses):
 Boot / kernel:
   --platform powernv|pseries   default: detected from /proc/cpuinfo
   --kernel PKG                 kernel package to install (default: follows the
-                               pool -- linux-omarchy for omarchy-ppc64le,
+                               pool -- linux-omarchy-power for omarchy-ppc64le,
                                linux-power9 for omarchy-power9)
   --no-64k                     skip the 64K-page twin (<kernel>-64k) that is
                                otherwise installed alongside; the 4K kernel
@@ -350,18 +350,18 @@ fi
 if [[ -z $OMP_KERNEL_PKG ]]; then
   case "$OMP_REPO_NAME" in
     omarchy-power9) OMP_KERNEL_PKG=linux-power9 ;;
-    *)              OMP_KERNEL_PKG=linux-omarchy ;;
+    *)              OMP_KERNEL_PKG=linux-omarchy-power ;;
   esac
 fi
 log "kernel package: $OMP_KERNEL_PKG"
 # Our kernels come in pairs, 4K and 64K pages, and both are installed by
 # default: the named kernel is the default boot entry, its -64k twin is the
-# next one. Only linux-omarchy and linux-power9 have a twin, so --kernel naming
+# next one. Only linux-omarchy-power and linux-power9 have a twin, so --kernel naming
 # anything else installs just that kernel, as does --no-64k.
 if [[ -z ${OMP_KERNEL_64K+x} ]]; then
   case "$OMP_KERNEL_PKG" in
-    linux-omarchy | linux-power9) OMP_KERNEL_64K="$OMP_KERNEL_PKG-64k" ;;
-    *)                            OMP_KERNEL_64K="" ;;
+    linux-omarchy-power | linux-power9) OMP_KERNEL_64K="$OMP_KERNEL_PKG-64k" ;;
+    *)                                  OMP_KERNEL_64K="" ;;
   esac
 fi
 [[ -n $OMP_KERNEL_64K ]] && log "64K kernel package: $OMP_KERNEL_64K"
