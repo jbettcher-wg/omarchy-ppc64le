@@ -8,3 +8,6 @@ kicad	10.0.8-1.4 (GetVisibleLayers API fix) built 2026-12-09 on a KiCad-agent bu
 kicad-demos	built with kicad 10.0.8-1.4; released with it
 kicad-mcp	0.3.1-2 (KICAD_MCP_TIMEOUT_MS) built 2026-12-09 on a KiCad-agent build request; released with kicad 1.4
 bubblewrap-suid	dropped by Arch at bubblewrap 0.12.0; bubblewrap 0.13.1 replaces it. repo-removed from both dbs 2026-12-09, this row keeps the leftover 0.11.2 file from being re-added
+clang22	zig 0.17 chain, deferred out of the 4.6 parity run 2026-12-10 (only zig 0.17 needs LLVM 22 tools; ghostty stays 1.3.1). Release with the ghostty 1.4/zig 0.17 wave.
+lld22	zig 0.17 chain, deferred out of the 4.6 parity run 2026-12-10 (only zig 0.17 needs LLVM 22 tools; ghostty stays 1.3.1). Release with the ghostty 1.4/zig 0.17 wave.
+compiler-rt22	zig 0.17 chain, deferred out of the 4.6 parity run 2026-12-10 (only zig 0.17 needs LLVM 22 tools; ghostty stays 1.3.1). Release with the ghostty 1.4/zig 0.17 wave.
