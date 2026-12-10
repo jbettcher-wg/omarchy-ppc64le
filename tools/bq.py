@@ -505,7 +505,11 @@ def read_recipe(recipedir):
 
 def _from_srcinfo(path):
     out = {"pkgbase": None, "pkgname": [], "provides": [], "depends": [],
-           "makedepends": [], "checkdepends": [], "arch": []}
+           "makedepends": [], "checkdepends": [], "arch": [],
+           # name -> the versioned forms it is required in, e.g.
+           # {"omarchy-settings": ["omarchy-settings=4.6.0"]}; resolve_order()
+           # needs them to tell an older installed copy from a satisfying one.
+           "verdeps": {}}
     for line in open(path, errors="replace"):
         line = line.strip()
         if not line or "=" not in line or line.startswith("#"):
@@ -526,6 +530,8 @@ def _from_srcinfo(path):
             out["pkgname"].append(v)
         elif k in ("provides", "depends", "makedepends", "checkdepends"):
             out[k].append(depname(v))
+            if k != "provides" and VERSTRIP.search(v):
+                out["verdeps"].setdefault(depname(v), []).append(v.strip())
         elif k == "arch":
             out["arch"].append(v)
     if out["pkgbase"] is None and out["pkgname"]:
@@ -549,7 +555,11 @@ for v in "${checkdepends[@]}"; do printf 'checkdepends\t%%s\n' "$v"; done
 
 def _from_pkgbuild(path):
     out = {"pkgbase": None, "pkgname": [], "provides": [], "depends": [],
-           "makedepends": [], "checkdepends": [], "arch": []}
+           "makedepends": [], "checkdepends": [], "arch": [],
+           # name -> the versioned forms it is required in, e.g.
+           # {"omarchy-settings": ["omarchy-settings=4.6.0"]}; resolve_order()
+           # needs them to tell an older installed copy from a satisfying one.
+           "verdeps": {}}
     if not os.path.isfile(path):
         return out
     try:
@@ -570,6 +580,8 @@ def _from_pkgbuild(path):
             out[k].append(v)
         else:
             out[k].append(depname(v))
+            if k != "provides" and VERSTRIP.search(v):
+                out["verdeps"].setdefault(depname(v), []).append(v)
     if out["pkgbase"] is None and out["pkgname"]:
         out["pkgbase"] = out["pkgname"][0]
     return out
@@ -992,18 +1004,29 @@ def resolve_order(targets, source_order, assume_installed=True,
             provided_by.setdefault(n, base)
 
     present = set()
+    met = set()
     if assume_installed:
         alldep = set()
+        verdeps = set()
         for info in recipes.values():
             alldep.update(info["depends"] + info["makedepends"]
                           + info["checkdepends"])
+            for raw in info.get("verdeps", {}).values():
+                verdeps.update(raw)
         present = satisfied_on_host(alldep)
+        # The names above are version-stripped, so an older copy on the host
+        # satisfies them. A versioned dependency counts as present only if
+        # the host meets its constraint: omarchy depends on
+        # omarchy-settings=4.6.0, the host had 4.5.0, and the edge was dropped,
+        # so `bq build -j` started the two together and omarchy's clean root
+        # found no omarchy-settings=4.6.0 (2026-12-10).
+        met = satisfied_on_host(verdeps)
 
     edges = {t: set() for t in recipes}
     for t, info in recipes.items():
         alldeps = info["depends"] + info["makedepends"] + info["checkdepends"]
         for d in alldeps:
-            if d in present:
+            if d in present and all(r in met for r in info.get("verdeps", {}).get(d, ())):
                 continue          # already on the host: a precondition, not an edge
             owner = provided_by.get(d)
             if owner and owner != t:
