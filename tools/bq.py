@@ -3043,6 +3043,14 @@ def _build_one(pkgbase, recipe_src, args, st, slot, tmp):
             if _n not in HIDDEN_USER_CONFIG and not os.path.lexists(os.path.join(_cfg, _n)):
                 os.symlink(os.path.join(_real_cfg, _n), os.path.join(_cfg, _n))
     env["XDG_CONFIG_HOME"] = _cfg
+    # A git identity for recipes that commit in prepare(). Arch's apparmor
+    # 5.0.2-2 runs a plain git cherry-pick, which needs a committer, and a
+    # clean root builds as builduser with no user.email: "fatal: unable to
+    # auto-detect email address". A neutral one, so nothing personal lands in
+    # a build's commits.
+    for _k, _v in (("GIT_AUTHOR_NAME", "bq"), ("GIT_AUTHOR_EMAIL", "bq@localhost"),
+                   ("GIT_COMMITTER_NAME", "bq"), ("GIT_COMMITTER_EMAIL", "bq@localhost")):
+        env.setdefault(_k, _v)
 
     # The next three stand in for install hooks. A clean root ran the real ones.
     if not slot.root:
