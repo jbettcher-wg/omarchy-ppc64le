@@ -8,3 +8,4 @@ clang22	zig 0.17 chain, deferred out of the 4.6 parity run 2026-12-10 (only zig 
 lld22	zig 0.17 chain, deferred out of the 4.6 parity run 2026-12-10 (only zig 0.17 needs LLVM 22 tools; ghostty stays 1.3.1). Release with the ghostty 1.4/zig 0.17 wave.
 compiler-rt22	zig 0.17 chain, deferred out of the 4.6 parity run 2026-12-10 (only zig 0.17 needs LLVM 22 tools; ghostty stays 1.3.1). Release with the ghostty 1.4/zig 0.17 wave.
 java-batik	1.20-1 (Arch catch-up) breaks fop 2.11-3, which pins java-batik=1.19 -- Arch's own fop does too as of 2026-12-13. Held until Arch rebuilds fop; then port fop and release both
+nodejs	26.15.0-1.1 (packaging 958ab070) fixes two Maglev typed-array store miscompiles found 2026-12-15 by the chromium 159 browser smoke; built both pools outside the approved big-builds set, so held until Jordan says whether it ships with them
