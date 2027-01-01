@@ -1,8 +1,6 @@
 # Packages built into a pool but held back from publishing (tools/repo-publish.sh).
 # <pkgname><TAB><reason>. The deployed db keeps its current entry for a held name;
 # delete the row to release it.
-dav1d	1.5.5-1.1 carries the unreleased VSX port (12 patches: MC, transforms, grain, CDEF, loop filter, warp, Wiener); held until it is released (first held 2026-11-24)
-dav1d-doc	built with dav1d 1.5.5-1.1; released with it
 bubblewrap-suid	dropped by Arch at bubblewrap 0.12.0; bubblewrap 0.13.1 replaces it. repo-removed from both dbs 2026-12-09, this row keeps the leftover 0.11.2 file from being re-added
 clang22	zig 0.17 chain, deferred out of the 4.6 parity run 2026-12-10 (only zig 0.17 needs LLVM 22 tools; ghostty stays 1.3.1). Release with the ghostty 1.4/zig 0.17 wave.
 lld22	zig 0.17 chain, deferred out of the 4.6 parity run 2026-12-10 (only zig 0.17 needs LLVM 22 tools; ghostty stays 1.3.1). Release with the ghostty 1.4/zig 0.17 wave.

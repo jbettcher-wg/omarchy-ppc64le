@@ -6,3 +6,4 @@
 # unstaged at the next run's start.
 # name<TAB>reason
 gtk2-compat	Shim: gtk+-2.0.pc (and -x11, -unix-print) link to the gtk+-3.0 files. In the base every build saw GTK 2 as GTK 3, and suil 0.10.26 built its gtk2 module against GTK 3 headers and failed. Arch's chroot has it only for pinentry, which makedepends it (2026-11-23).
+ffnvcodec-headers	NVENC/NVDEC headers v13+: ffmpeg4.4 does not makedepend it and cannot compile nvenc.c against v13 headers, but configure auto-detects ffnvcodec.pc when present in the shared sysroot. Stage only for recipes that declare it (2026-12-31).
