@@ -127,6 +127,10 @@ case "$REPO_NAME" in
   omarchy-power9) BOOT_LABEL="Omarchy POWER9";  ISO_NAME="omarchy-power9" ;;
   *)              BOOT_LABEL="Omarchy ppc64le"; ISO_NAME="omarchy" ;;
 esac
+case "$KERNEL_PKG" in
+  *-64k) PAGE_SIZE_LABEL="64K pages" ;;
+  *)     PAGE_SIZE_LABEL="4K pages" ;;
+esac
 
 # Is $KERNEL_PKG in the pool's database? Matched on the db entry name
 # (<pkgname>-<pkgver>-<pkgrel>/), not a file glob: linux-omarchy-power-[0-9]* would
@@ -270,10 +274,10 @@ grep -q "^CacheDir" "$rendered/pacman.conf" ||
 _preset_dir="$rendered/airootfs/etc/mkinitcpio.d"
 mv "$_preset_dir/@OMP_KERNEL_PKG@.preset" "$_preset_dir/$KERNEL_PKG.preset"
 sed -i -e "s|@OMP_KERNEL_PKG@|$KERNEL_PKG|g" -e "s|@OMP_BOOT_LABEL@|$BOOT_LABEL|g" \
-  -e "s|@OMP_ISO_NAME@|$ISO_NAME|g" \
+  -e "s|@OMP_ISO_NAME@|$ISO_NAME|g" -e "s|@OMP_PAGE_SIZE@|$PAGE_SIZE_LABEL|g" \
   "$rendered/packages.ppc64le" "$rendered/grub/grub.cfg" "$_preset_dir/$KERNEL_PKG.preset" \
   "$rendered/profiledef.sh"
-if _left=$(grep -rlE "@OMP_(KERNEL_PKG|BOOT_LABEL|ISO_NAME)@" "$rendered" 2>/dev/null) && [[ -n $_left ]]; then
+if _left=$(grep -rlE "@OMP_(KERNEL_PKG|BOOT_LABEL|ISO_NAME|PAGE_SIZE)@" "$rendered" 2>/dev/null) && [[ -n $_left ]]; then
   echo "build.sh: unrendered kernel placeholder in:" >&2; printf '  %s\n' $_left >&2; exit 1
 fi
 
