@@ -268,15 +268,19 @@ sed -i -e "s|^#CacheDir .*|CacheDir    = $ISO_CACHE/|" "$rendered/pacman.conf"
 grep -q "^CacheDir" "$rendered/pacman.conf" ||
   { echo "build.sh: could not set CacheDir in the rendered pacman.conf" >&2; exit 1; }
 
-# The live kernel is rendered the same way: packages.ppc64le, grub.cfg and the
-# mkinitcpio preset all carry @OMP_KERNEL_PKG@, and the preset's own filename has
-# to match the pkgbase or mkinitcpio builds no initramfs for the medium.
+# The live kernel is rendered the same way: packages.ppc64le, grub.cfg, the
+# mkinitcpio preset and the live ast modprobe override all carry @OMP_KERNEL_PKG@.
+# The preset filename must match pkgbase or mkinitcpio builds no initramfs; the
+# modprobe override filename must match /usr/lib/modprobe.d/$KERNEL_PKG-ast.conf
+# to shadow the kernel package's default ast blacklist on the live medium.
 _preset_dir="$rendered/airootfs/etc/mkinitcpio.d"
+_modprobe_dir="$rendered/airootfs/etc/modprobe.d"
 mv "$_preset_dir/@OMP_KERNEL_PKG@.preset" "$_preset_dir/$KERNEL_PKG.preset"
+mv "$_modprobe_dir/@OMP_KERNEL_PKG@-ast.conf" "$_modprobe_dir/$KERNEL_PKG-ast.conf"
 sed -i -e "s|@OMP_KERNEL_PKG@|$KERNEL_PKG|g" -e "s|@OMP_BOOT_LABEL@|$BOOT_LABEL|g" \
   -e "s|@OMP_ISO_NAME@|$ISO_NAME|g" -e "s|@OMP_PAGE_SIZE@|$PAGE_SIZE_LABEL|g" \
   "$rendered/packages.ppc64le" "$rendered/grub/grub.cfg" "$_preset_dir/$KERNEL_PKG.preset" \
-  "$rendered/profiledef.sh"
+  "$_modprobe_dir/$KERNEL_PKG-ast.conf" "$rendered/profiledef.sh"
 if _left=$(grep -rlE "@OMP_(KERNEL_PKG|BOOT_LABEL|ISO_NAME|PAGE_SIZE)@" "$rendered" 2>/dev/null) && [[ -n $_left ]]; then
   echo "build.sh: unrendered kernel placeholder in:" >&2; printf '  %s\n' $_left >&2; exit 1
 fi
