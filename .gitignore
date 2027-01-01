@@ -61,3 +61,15 @@ rebuild-missing-recipe-*.txt
 
 # Generated pool comparison, kept beside CLAUDE.local.md rather than tracked
 pool-differential-*.tsv
+
+# QEMU/build core dumps and stray root-level bq staging placeholder
+*.core
+/bq-staging.db
+
+# Local operator scripts (machine-specific paths, like CLAUDE.local.md)
+tools-local/
+
+# One-off dated root-level audit/triage/sweep notes kept locally
+/*-20[0-9][0-9]-[0-9][0-9]-[0-9][0-9].md
+/*-20[0-9][0-9]-[0-9][0-9]-[0-9][0-9].tsv
+/*-20[0-9][0-9]-[0-9][0-9]-[0-9][0-9].txt
